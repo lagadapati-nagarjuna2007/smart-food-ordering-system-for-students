@@ -21,7 +21,7 @@ Students in colleges have very limited lunch break time. Waiting in long canteen
 ### 👨‍🎓 Student Side
 - 📋 Browse full canteen menu with categories (Breakfast, Lunch, Snacks, Drinks, Non-Veg) and live stock status
 - 🛒 Add items to cart, calculate totals server-side, and place orders
-- 🤖 Ask CanteenBot (Groq LLaMA 3.3) menu questions or add available items to your cart
+- 🤖 Ask CanteenBot (Groq openai/gpt-oss-120b) menu questions or add available items to your cart
 - 🔐 Sign up / Login with email & password (bcrypt-hashed, JWT-authenticated)
 - 🔑 Google Sign-In support (server-verified OAuth 2.0 ID tokens)
 - 📧 OTP-based password reset via Gmail (10-minute expiry, attempt-limited)
@@ -54,7 +54,7 @@ Students in colleges have very limited lunch break time. Waiting in long canteen
 | Backend | Node.js, Express.js |
 | Database | Supabase (PostgreSQL) |
 | Authentication | Google OAuth 2.0, OTP via Nodemailer |
-| AI Chatbot | Groq API (LLaMA 3.3 70B) |
+| AI Chatbot | Groq API (openai/gpt-oss-120b) |
 | Telegram Bot | node-telegram-bot-api |
 | Scheduler | node-cron |
 | Email | Nodemailer (Gmail SMTP) |
@@ -173,7 +173,7 @@ PORT=3000
 ---
 
 ### 5. `GROQ_API_KEY`
-> Required for the AI chatbot feature powered by LLaMA 3.3.
+> Required for the AI chatbot feature powered by .
 
 1. Go to [https://console.groq.com](https://console.groq.com) and sign in
 2. Click **API Keys** on the left sidebar
