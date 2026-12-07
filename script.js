@@ -124,7 +124,7 @@ document.addEventListener('DOMContentLoaded', () => {
             showAlert(signupAlert, 'Passwords do not match!', 'error'); return;
         }
 
-        const userData = { name: name.value.trim(), email: email.value.trim(), password: password.value };
+        const userData = { name: name.value.trim(), email: email.value.trim().toLowerCase(), password: password.value };
         try {
             const res  = await fetch(SERVER + '/api/signup', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -132,13 +132,14 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             const data = await res.json();
             if (!res.ok) { showAlert(signupAlert, data.message || 'Signup failed.', 'error'); return; }
-        } catch (err) { console.warn('Server offline, continuing with localStorage'); }
+        } catch (err) {
+            showAlert(signupAlert, 'Server error. Please try again in a moment.', 'error');
+            return;
+        }
 
-        localStorage.setItem('canteenUser', JSON.stringify(userData));
         signupForm.reset();
         showForm(loginForm);
-        document.getElementById('login-email').value    = userData.email;
-        document.getElementById('login-password').value = userData.password;
+        document.getElementById('login-email').value = userData.email;
         showAlert(loginAlert, 'Registration successful! Please log in.', 'success');
     });
 
@@ -216,8 +217,12 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             const data = await res.json();
 
-            if (res.ok) {
-                localStorage.setItem('canteenUser', JSON.stringify({ email: data.email, password: password.value }));
+            if (res.ok && data.token) {
+                localStorage.setItem('canteenToken', data.token);
+                localStorage.setItem('canteenUser', JSON.stringify({ email: data.email, name: data.name || '' }));
+                if (data.studentRegNum) {
+                    localStorage.setItem('studentRegNum', JSON.stringify(data.studentRegNum));
+                }
                 showForm(regForm);
             } else if (res.status === 429 && data.locked) {
                 // Account is locked — start countdown
@@ -236,13 +241,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 showAlert(loginAlert, alertMsg, 'error');
             }
         } catch (err) {
-            const saved = JSON.parse(localStorage.getItem('canteenUser'));
-            if (saved && saved.email === email.value.trim() && saved.password === password.value) {
-                showForm(regForm);
-            } else {
-                email.classList.add('input-error'); password.classList.add('input-error');
-                showAlert(loginAlert, 'Server is starting up. Please try again in 30 seconds.', 'error');
-            }
+            email.classList.add('input-error'); password.classList.add('input-error');
+            showAlert(loginAlert, 'Server is starting up. Please try again in 30 seconds.', 'error');
         }
     });
 
@@ -412,13 +412,36 @@ document.addEventListener('DOMContentLoaded', () => {
             regInput.classList.add('input-error');
             showAlert(regAlert, 'Registration number must be exactly 10 characters.', 'error'); return;
         }
-        const userData = JSON.parse(localStorage.getItem('canteenUser')) || {};
+        const token = localStorage.getItem('canteenToken');
+        if (!token) {
+            showAlert(regAlert, 'Session expired. Please log in again.', 'error');
+            showForm(loginForm);
+            return;
+        }
         try {
-            await fetch(SERVER + '/api/verify-id', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ email: userData.email, studentRegNum: regNum })
+            const res = await fetch(SERVER + '/api/verify-id', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': 'Bearer ' + token
+                },
+                body: JSON.stringify({ studentRegNum: regNum })
             });
-        } catch (err) { console.warn('Server offline, saving reg num locally'); }
+            if (res.status === 401) {
+                localStorage.removeItem('canteenToken');
+                showAlert(loginAlert, 'Session expired. Please log in again.', 'error');
+                showForm(loginForm);
+                return;
+            }
+            if (!res.ok) {
+                const errData = await res.json().catch(() => ({}));
+                showAlert(regAlert, errData.message || 'Verification failed.', 'error');
+                return;
+            }
+        } catch (err) {
+            showAlert(regAlert, 'Server error. Please try again.', 'error');
+            return;
+        }
 
         localStorage.setItem('studentRegNum', JSON.stringify(regNum));
         showAlert(regAlert, 'Identity verified! Redirecting...', 'success');
@@ -437,9 +460,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 body: JSON.stringify({ credential: response.credential })
             });
             const data = await res.json();
-            if (res.ok) {
+            if (res.ok && data.token) {
+                localStorage.setItem('canteenToken', data.token);
                 localStorage.setItem('canteenUser', JSON.stringify({ email: data.email, name: data.name }));
-                // If new user, go to reg form; if returning user, go directly
+                if (data.studentRegNum) {
+                    localStorage.setItem('studentRegNum', JSON.stringify(data.studentRegNum));
+                }
                 showForm(regForm);
             } else {
                 showAlert(loginAlert, data.message || 'Google sign-in failed.', 'error');

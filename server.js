@@ -1,15 +1,22 @@
+const crypto = require('crypto');
 const express = require('express');
 const cors = require('cors');
 const nodemailer = require('nodemailer');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const rateLimit = require('express-rate-limit');
 const { createClient } = require('@supabase/supabase-js');
 const { OAuth2Client } = require('google-auth-library');
 require('dotenv').config();
 
-// Telegram bot is handled in telegramReport.js
-const { sendMonthlyReport, bot } = require('./telegramReport');
+// Telegram bot is handled in telegramReport.js (skip live polling/webhook setup in test mode)
+let { sendMonthlyReport, bot } = process.env.NODE_ENV === 'test'
+    ? { sendMonthlyReport: async () => {}, bot: { processUpdate: () => {} } }
+    : require('./telegramReport');
 
 const app = express();
-app.use(express.json());
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '100kb' }));
 app.use(cors({
     origin: function(origin, callback) {
         const allowed = [
@@ -27,16 +34,127 @@ app.use(cors({
             callback(new Error('Not allowed by CORS'));
         }
     },
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
     credentials: true
 }));
 const PORT = process.env.PORT || 3000;
 
+// ── JWT Secret ──
+let JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) {
+    if (process.env.NODE_ENV === 'production') {
+        console.error('FATAL: JWT_SECRET environment variable is required in production.');
+        process.exit(1);
+    }
+    JWT_SECRET = crypto.randomBytes(32).toString('hex');
+    console.warn('⚠️ JWT_SECRET not set in .env — using ephemeral dev secret (tokens invalidate on restart).');
+}
+
+// ── Security Helpers & Middleware ──
+const SENTINEL_PASSWORDS = new Set(['google-oauth', 'local']);
+
+function isBcryptHash(value) {
+    return typeof value === 'string' && /^\$2[aby]\$\d{2}\$/.test(value);
+}
+
+function timingSafeEqualString(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string') return false;
+    const hashA = crypto.createHash('sha256').update(a).digest();
+    const hashB = crypto.createHash('sha256').update(b).digest();
+    return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function escapeHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function signStudentToken(user) {
+    return jwt.sign(
+        { sub: user.id, email: String(user.email).toLowerCase(), role: 'student' },
+        JWT_SECRET,
+        { expiresIn: '2h' }
+    );
+}
+
+function signAdminToken(username) {
+    return jwt.sign(
+        { sub: 'admin', username, role: 'admin' },
+        JWT_SECRET,
+        { expiresIn: '2h' }
+    );
+}
+
+function requireAuth(req, res, next) {
+    const header = req.headers.authorization || '';
+    if (!header.startsWith('Bearer ')) {
+        return res.status(401).json({ message: 'Authentication required.' });
+    }
+    const token = header.slice(7).trim();
+    try {
+        req.user = jwt.verify(token, JWT_SECRET);
+        next();
+    } catch (err) {
+        return res.status(401).json({ message: 'Invalid or expired session token.' });
+    }
+}
+
+function requireRole(role) {
+    return (req, res, next) => {
+        if (!req.user || req.user.role !== role) {
+            return res.status(403).json({ message: 'Forbidden: insufficient permissions.' });
+        }
+        next();
+    };
+}
+
+const requireStudent = [requireAuth, requireRole('student')];
+const requireAdmin = [requireAuth, requireRole('admin')];
+
+// ── Rate Limiters ──
+const apiLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: 'Too many requests, please slow down.' }
+});
+const authLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: 'Too many authentication attempts. Please try again later.' }
+});
+const otpLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 8,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: 'Too many OTP requests. Please try again later.' }
+});
+const aiLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 25,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: { message: 'AI chat rate limit exceeded. Please wait a few minutes.' } }
+});
+
+app.use('/api', apiLimiter);
+
 // ── Supabase ──
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
+let supabase = (process.env.SUPABASE_URL && process.env.SUPABASE_KEY)
+    ? createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY)
+    : null;
 
 // ── Nodemailer ──
-const transporter = nodemailer.createTransport({
+let transporter = nodemailer.createTransport({
     service: 'gmail',
     auth: {
         user: process.env.GMAIL_USER,
@@ -45,12 +163,20 @@ const transporter = nodemailer.createTransport({
 });
 
 // ── Google Auth ──
-const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+let googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+
+function setDependencies(deps = {}) {
+    if (deps.supabase) supabase = deps.supabase;
+    if (deps.transporter) transporter = deps.transporter;
+    if (deps.googleClient) googleClient = deps.googleClient;
+    if (deps.bot) bot = deps.bot;
+    if (deps.sendMonthlyReport) sendMonthlyReport = deps.sendMonthlyReport;
+}
 
 // ==========================================
 // TEST ROUTE — remove after testing
 // ==========================================
-app.get('/test-report', async (req, res) => {
+app.get('/test-report', ...requireAdmin, async (req, res) => {
     await sendMonthlyReport();
     res.send('✅ Monthly report sent to Telegram! Check your bot.');
 });
@@ -115,20 +241,23 @@ app.get('/api/menu', async (req, res) => {
     res.json(mapped);
 });
 
-app.post('/api/menu', async (req, res) => {
+app.post('/api/menu', ...requireAdmin, async (req, res) => {
     const { name, desc, price, time, veg, category, popular, icon } = req.body;
-    if (!name || !price || !category)
+    if (!name || price === undefined || price === null || !category)
         return res.status(400).json({ message: 'name, price and category are required.' });
+    const numPrice = Number(price);
+    if (!Number.isFinite(numPrice) || numPrice < 0)
+        return res.status(400).json({ message: 'Valid non-negative price is required.' });
     const { data, error } = await supabase.from('menu_items').insert([{
-        name: name.trim(), description: desc || '', price: Number(price),
-        time: Number(time) || 5, veg: veg !== undefined ? veg : true,
-        category, popular: popular || false, icon: icon || '🍽️', in_stock: true
+        name: String(name).trim(), description: String(desc || ''), price: numPrice,
+        time: Number(time) || 5, veg: veg !== undefined ? Boolean(veg) : true,
+        category: String(category), popular: Boolean(popular), icon: String(icon || '🍽️'), in_stock: true
     }]).select().single();
     if (error) return res.status(500).json({ message: 'Error adding item: ' + error.message });
     res.status(201).json({ message: 'Menu item added successfully!', item: { ...data, desc: data.description, inStock: data.in_stock } });
 });
 
-app.patch('/api/menu/:id/toggle-stock', async (req, res) => {
+app.patch('/api/menu/:id/toggle-stock', ...requireAdmin, async (req, res) => {
     const { data: item, error: fetchError } = await supabase
         .from('menu_items').select('in_stock').eq('id', req.params.id).single();
     if (fetchError || !item) return res.status(404).json({ message: 'Item not found' });
@@ -138,19 +267,22 @@ app.patch('/api/menu/:id/toggle-stock', async (req, res) => {
     res.json({ message: 'Stock updated successfully', inStock: data.in_stock });
 });
 
-app.put('/api/menu/:id', async (req, res) => {
+app.put('/api/menu/:id', ...requireAdmin, async (req, res) => {
     const { name, desc, price, time, veg, category, popular, icon } = req.body;
-    if (!name || !price || !category)
+    if (!name || price === undefined || price === null || !category)
         return res.status(400).json({ message: 'name, price and category are required.' });
+    const numPrice = Number(price);
+    if (!Number.isFinite(numPrice) || numPrice < 0)
+        return res.status(400).json({ message: 'Valid non-negative price is required.' });
     const { data, error } = await supabase.from('menu_items').update({
-        name: name.trim(), description: desc || '', price: Number(price),
-        time: Number(time) || 5, veg, category, popular, icon: icon || '🍽️'
+        name: String(name).trim(), description: String(desc || ''), price: numPrice,
+        time: Number(time) || 5, veg: Boolean(veg), category: String(category), popular: Boolean(popular), icon: String(icon || '🍽️')
     }).eq('id', req.params.id).select().single();
     if (error) return res.status(500).json({ message: 'Error updating item: ' + error.message });
     res.json({ message: 'Item updated successfully!', item: { ...data, desc: data.description, inStock: data.in_stock } });
 });
 
-app.delete('/api/menu/:id', async (req, res) => {
+app.delete('/api/menu/:id', ...requireAdmin, async (req, res) => {
     const { error } = await supabase.from('menu_items').delete().eq('id', req.params.id);
     if (error) return res.status(500).json({ message: 'Error deleting item: ' + error.message });
     res.json({ message: 'Item deleted successfully!' });
@@ -160,9 +292,10 @@ app.delete('/api/menu/:id', async (req, res) => {
 // AI CHAT PROXY
 // ==========================================
 
-app.post('/api/ai/chat', async (req, res) => {
+app.post('/api/ai/chat', aiLimiter, ...requireStudent, async (req, res) => {
     const { messages } = req.body;
-    if (!messages) return res.status(400).json({ error: 'No messages provided' });
+    if (!Array.isArray(messages) || messages.length === 0)
+        return res.status(400).json({ error: { message: 'Valid messages array required' } });
 
     try {
         const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -189,10 +322,16 @@ app.post('/api/ai/chat', async (req, res) => {
 // ADMIN LOGIN
 // ==========================================
 
-app.post('/api/admin/login', (req, res) => {
+app.post('/api/admin/login', authLimiter, (req, res) => {
     const { username, password } = req.body;
-    if (username === process.env.ADMIN_USERNAME && password === process.env.ADMIN_PASSWORD) {
-        return res.json({ success: true });
+    if (!process.env.ADMIN_USERNAME || !process.env.ADMIN_PASSWORD) {
+        return res.status(500).json({ success: false, message: 'Admin credentials not configured.' });
+    }
+    const userOk = timingSafeEqualString(username, process.env.ADMIN_USERNAME);
+    const passOk = timingSafeEqualString(password, process.env.ADMIN_PASSWORD);
+    if (userOk && passOk) {
+        const token = signAdminToken(process.env.ADMIN_USERNAME);
+        return res.json({ success: true, token });
     }
     res.status(401).json({ success: false, message: 'Invalid credentials' });
 });
@@ -201,7 +340,7 @@ app.post('/api/admin/login', (req, res) => {
 // ADMIN ORDERS
 // ==========================================
 
-app.get('/api/admin/orders', async (req, res) => {
+app.get('/api/admin/orders', ...requireAdmin, async (req, res) => {
     const { data, error } = await supabase
         .from('orders').select('*').order('created_at', { ascending: false });
     if (error) return res.status(500).json({ message: 'Error fetching orders' });
@@ -212,28 +351,36 @@ app.get('/api/admin/orders', async (req, res) => {
 // GOOGLE AUTH
 // ==========================================
 
-app.post('/api/google-auth', async (req, res) => {
+app.post('/api/google-auth', authLimiter, async (req, res) => {
     const { credential } = req.body;
+    if (!credential) return res.status(400).json({ message: 'Google credential is required.' });
     try {
         const ticket = await googleClient.verifyIdToken({
             idToken: credential,
             audience: process.env.GOOGLE_CLIENT_ID
         });
         const payload = ticket.getPayload();
-        const email = payload.email;
-        const name  = payload.name;
+        const email = String(payload.email || '').trim().toLowerCase();
+        const name  = String(payload.name || '').trim();
 
         if (!email.endsWith('@gmail.com'))
             return res.status(403).json({ message: 'Only Gmail accounts are allowed.' });
 
-        let { data: user } = await supabase.from('users').select('*').eq('email', email).single();
+        let { data: user } = await supabase.from('users').select('*').ilike('email', email).maybeSingle();
         if (!user) {
             const { data: newUser, error } = await supabase
                 .from('users').insert([{ name, email, password: 'google-oauth' }]).select().single();
             if (error) return res.status(500).json({ message: 'Failed to create user.' });
             user = newUser;
         }
-        res.status(200).json({ message: 'Google sign-in successful!', email: user.email, name: user.name });
+        const token = signStudentToken(user);
+        res.status(200).json({
+            message: 'Google sign-in successful!',
+            token,
+            email: user.email,
+            name: user.name,
+            studentRegNum: user.student_reg_num || null
+        });
     } catch (err) {
         console.error('Google auth error:', err.message);
         res.status(401).json({ message: 'Invalid Google token.' });
@@ -246,25 +393,26 @@ app.post('/api/google-auth', async (req, res) => {
 
 // ── In-Memory Stores & Config ──
 const otpStore = {};
+const MAX_OTP_ATTEMPTS = 5;
 const MAX_LOGIN_ATTEMPTS = 3;
 const LOCKOUT_DURATION_MS = 3 * 60 * 1000; // 3 minutes
 const loginAttempts = {}; // { email: { count, lockedUntil } }
 
-app.post('/api/forgot-password', async (req, res) => {
-    const { email } = req.body;
-    if (!email || !email.endsWith('@gmail.com'))
+app.post('/api/forgot-password', otpLimiter, async (req, res) => {
+    const emailKey = String(req.body.email || '').trim().toLowerCase();
+    if (!emailKey || !emailKey.endsWith('@gmail.com'))
         return res.status(400).json({ message: 'A valid Gmail address is required.' });
 
-    const { data: user } = await supabase.from('users').select('id').eq('email', email).single();
+    const { data: user } = await supabase.from('users').select('id, email').ilike('email', emailKey).maybeSingle();
     if (!user) return res.status(404).json({ message: 'No account found with this email.' });
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    otpStore[email] = { otp, expiresAt: Date.now() + 10 * 60 * 1000 };
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    otpStore[emailKey] = { otp, expiresAt: Date.now() + 10 * 60 * 1000, attempts: 0, verified: false };
 
     try {
         await transporter.sendMail({
             from: `"CanteenGo" <${process.env.GMAIL_USER}>`,
-            to: email,
+            to: user.email,
             subject: 'CanteenGo — Your OTP for Password Reset',
             html: `
                 <div style="font-family:Segoe UI,sans-serif;max-width:480px;margin:auto;background:#f9f9f9;border-radius:12px;overflow:hidden;">
@@ -287,29 +435,45 @@ app.post('/api/forgot-password', async (req, res) => {
     }
 });
 
-app.post('/api/verify-otp', async (req, res) => {
-    const { email, otp } = req.body;
-    const record = otpStore[email];
+app.post('/api/verify-otp', otpLimiter, async (req, res) => {
+    const emailKey = String(req.body.email || '').trim().toLowerCase();
+    const otp = String(req.body.otp || '').trim();
+    const record = otpStore[emailKey];
     if (!record) return res.status(400).json({ message: 'No OTP request found. Please request a new OTP.' });
     if (Date.now() > record.expiresAt) {
-        delete otpStore[email];
+        delete otpStore[emailKey];
         return res.status(400).json({ message: 'OTP has expired. Please request a new one.' });
     }
-    if (record.otp !== otp) return res.status(400).json({ message: 'Incorrect OTP. Please try again.' });
-    otpStore[email].verified = true;
+    if (record.otp !== otp) {
+        record.attempts += 1;
+        if (record.attempts >= MAX_OTP_ATTEMPTS) {
+            delete otpStore[emailKey];
+            return res.status(429).json({ message: 'Too many incorrect OTP attempts. Please request a new OTP.' });
+        }
+        const remaining = MAX_OTP_ATTEMPTS - record.attempts;
+        return res.status(400).json({ message: `Incorrect OTP. ${remaining} attempt${remaining > 1 ? 's' : ''} remaining.` });
+    }
+    record.verified = true;
     res.status(200).json({ message: 'OTP verified!' });
 });
 
-app.post('/api/reset-password', async (req, res) => {
-    const { email, password } = req.body;
-    const record = otpStore[email];
+app.post('/api/reset-password', otpLimiter, async (req, res) => {
+    const emailKey = String(req.body.email || '').trim().toLowerCase();
+    const password = String(req.body.password || '');
+    const record = otpStore[emailKey];
     if (!record || !record.verified)
         return res.status(403).json({ message: 'OTP not verified. Please complete verification first.' });
-    const { error } = await supabase.from('users').update({ password }).eq('email', email);
+    if (Date.now() > record.expiresAt) {
+        delete otpStore[emailKey];
+        return res.status(400).json({ message: 'OTP has expired. Please request a new one.' });
+    }
+    if (password.length < 6)
+        return res.status(400).json({ message: 'Password must be at least 6 characters.' });
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+    const { error } = await supabase.from('users').update({ password: hashedPassword }).ilike('email', emailKey);
     if (error) return res.status(500).json({ message: 'Failed to reset password.' });
-    delete otpStore[email];
-    // Clear login lockout so user can log in immediately after resetting
-    const emailKey = email.trim().toLowerCase();
+    delete otpStore[emailKey];
     delete loginAttempts[emailKey];
     res.status(200).json({ message: 'Password reset successfully!' });
 });
@@ -318,20 +482,33 @@ app.post('/api/reset-password', async (req, res) => {
 // AUTH ROUTES
 // ==========================================
 
-// ── Login Endpoint ──
+app.post('/api/signup', authLimiter, async (req, res) => {
+    const name = String(req.body.name || '').trim();
+    const emailKey = String(req.body.email || '').trim().toLowerCase();
+    const password = String(req.body.password || '');
 
-app.post('/api/signup', async (req, res) => {
-    const { name, email, password } = req.body;
-    const { data: existing } = await supabase.from('users').select('id').eq('email', email).single();
+    if (!name || !emailKey || !password)
+        return res.status(400).json({ message: 'Name, email, and password are required.' });
+    if (!emailKey.endsWith('@gmail.com'))
+        return res.status(400).json({ message: 'Only Gmail addresses (@gmail.com) are allowed.' });
+    if (password.length < 6)
+        return res.status(400).json({ message: 'Password must be at least 6 characters.' });
+
+    const { data: existing } = await supabase.from('users').select('id').ilike('email', emailKey).maybeSingle();
     if (existing) return res.status(400).json({ message: 'Email already registered!' });
-    const { error } = await supabase.from('users').insert([{ name, email, password }]);
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+    const { error } = await supabase.from('users').insert([{ name, email: emailKey, password: hashedPassword }]);
     if (error) return res.status(500).json({ message: 'Server error: ' + error.message });
     res.status(201).json({ message: 'Registration successful!' });
 });
 
-app.post('/api/login', async (req, res) => {
-    const { email, password } = req.body;
-    const emailKey = (email || '').trim().toLowerCase();
+app.post('/api/login', authLimiter, async (req, res) => {
+    const emailKey = String(req.body.email || '').trim().toLowerCase();
+    const password = String(req.body.password || '');
+
+    if (!emailKey || !password)
+        return res.status(400).json({ message: 'Email and password are required.' });
 
     // Initialize attempt record if not present
     if (!loginAttempts[emailKey]) {
@@ -357,39 +534,65 @@ app.post('/api/login', async (req, res) => {
         record.lockedUntil = null;
     }
 
-    const { data: user, error } = await supabase.from('users').select('*').eq('email', email).single();
+    const { data: user, error } = await supabase.from('users').select('*').ilike('email', emailKey).maybeSingle();
 
-    if (error || !user || user.password !== password) {
-        // Wrong credentials — increment attempt counter
+    let passwordValid = false;
+    if (!error && user && user.password && !SENTINEL_PASSWORDS.has(user.password)) {
+        if (isBcryptHash(user.password)) {
+            passwordValid = await bcrypt.compare(password, user.password);
+        } else {
+            // Safe lazy migration for legacy plaintext passwords (excluding sentinel values)
+            passwordValid = (user.password === password);
+            if (passwordValid) {
+                const hashedPassword = await bcrypt.hash(password, 10);
+                await supabase.from('users').update({ password: hashedPassword }).eq('id', user.id);
+            }
+        }
+    }
+
+    if (!passwordValid) {
         record.count += 1;
         const attemptsLeft = MAX_LOGIN_ATTEMPTS - record.count;
 
         if (attemptsLeft <= 0) {
-            // Lock the account
             record.lockedUntil = Date.now() + LOCKOUT_DURATION_MS;
             return res.status(429).json({
-                message: 'Account locked! Too many wrong attempts. Try again after 10 minutes.',
+                message: 'Account locked! Too many wrong attempts. Try again after 3 minutes.',
                 locked: true,
                 lockedUntil: record.lockedUntil,
                 remainingAttempts: 0
             });
         }
 
+        const customMsg = (user && user.password === 'google-oauth')
+            ? 'This account uses Google Sign-In. Please sign in with Google or reset your password.'
+            : `Invalid email or password! ${attemptsLeft} attempt${attemptsLeft > 1 ? 's' : ''} remaining.`;
+
         return res.status(401).json({
-            message: `Invalid email or password! ${attemptsLeft} attempt${attemptsLeft > 1 ? 's' : ''} remaining.`,
+            message: customMsg,
             locked: false,
             remainingAttempts: attemptsLeft
         });
     }
 
-    // Successful login — clear attempts
+    // Successful login — clear attempts & issue JWT
     delete loginAttempts[emailKey];
-    res.status(200).json({ message: 'Login successful!', email: user.email });
+    const token = signStudentToken(user);
+    res.status(200).json({
+        message: 'Login successful!',
+        token,
+        email: user.email,
+        name: user.name,
+        studentRegNum: user.student_reg_num || null
+    });
 });
 
-app.post('/api/verify-id', async (req, res) => {
-    const { email, studentRegNum } = req.body;
-    const { error } = await supabase.from('users').update({ student_reg_num: studentRegNum }).eq('email', email);
+app.post('/api/verify-id', ...requireStudent, async (req, res) => {
+    const studentRegNum = String(req.body.studentRegNum || '').trim();
+    if (studentRegNum.length !== 10) {
+        return res.status(400).json({ message: 'Registration number must be exactly 10 characters.' });
+    }
+    const { error } = await supabase.from('users').update({ student_reg_num: studentRegNum }).ilike('email', req.user.email);
     if (error) return res.status(500).json({ message: 'Server error: ' + error.message });
     res.status(200).json({ message: 'ID Verified!' });
 });
@@ -398,28 +601,58 @@ app.post('/api/verify-id', async (req, res) => {
 // ORDER ROUTES
 // ==========================================
 
-app.post('/api/orders', async (req, res) => {
-    const { studentEmail, studentRegNum, items, total } = req.body;
+app.post('/api/orders', ...requireStudent, async (req, res) => {
+    const studentEmail = req.user.email;
+    const { studentRegNum, items } = req.body;
 
-    const { data: existingUser } = await supabase
-        .from('users').select('id, student_reg_num').eq('email', studentEmail).single();
-
-    if (!existingUser) {
-        await supabase.from('users').insert([{ name: studentEmail, email: studentEmail, password: 'local' }]);
+    if (!Array.isArray(items) || items.length === 0) {
+        return res.status(400).json({ message: 'Order must contain at least one item.' });
     }
 
-    const regNum = studentRegNum || existingUser?.student_reg_num || 'Not Verified';
+    // Fetch authoritative menu items from database (never trust client prices)
+    const { data: menuData, error: menuError } = await supabase.from('menu_items').select('id, name, price, in_stock');
+    if (menuError || !menuData) {
+        return res.status(500).json({ message: 'Failed to validate menu items.' });
+    }
+
+    const verifiedItems = [];
+    let computedTotal = 0;
+
+    for (const reqItem of items) {
+        const qty = Number(reqItem.qty);
+        if (!Number.isInteger(qty) || qty <= 0 || qty > 50) {
+            return res.status(400).json({ message: 'Invalid item quantity.' });
+        }
+        const dbItem = reqItem.id !== undefined
+            ? menuData.find(m => m.id === Number(reqItem.id))
+            : menuData.find(m => m.name === reqItem.name);
+
+        if (!dbItem) {
+            return res.status(400).json({ message: 'One or more menu items do not exist.' });
+        }
+        if (dbItem.in_stock === false) {
+            return res.status(400).json({ message: `${dbItem.name} is currently out of stock.` });
+        }
+        verifiedItems.push({ id: dbItem.id, name: dbItem.name, price: dbItem.price, qty });
+        computedTotal += dbItem.price * qty;
+    }
+
+    const { data: existingUser } = await supabase
+        .from('users').select('id, student_reg_num').ilike('email', studentEmail).maybeSingle();
+
+    const regNum = String(studentRegNum || existingUser?.student_reg_num || 'Not Verified').trim();
+    const totalDisplay = '\u20B9' + computedTotal;
 
     const { data: order, error } = await supabase
         .from('orders')
-        .insert([{ student_email: studentEmail, student_reg_num: regNum, items, total, status: 'Pending' }])
+        .insert([{ student_email: studentEmail, student_reg_num: regNum, items: verifiedItems, total: totalDisplay, status: 'Pending' }])
         .select().single();
 
     if (error) return res.status(500).json({ message: 'Server error: ' + error.message });
-    res.status(200).json({ message: 'Order placed!', orderId: order.id });
+    res.status(200).json({ message: 'Order placed!', orderId: order.id, total: totalDisplay });
 });
 
-app.patch('/api/orders/:id/status', async (req, res) => {
+app.patch('/api/orders/:id/status', ...requireAdmin, async (req, res) => {
     const { status } = req.body;
     const allowed = ['Approved', 'Rejected', 'Pending', 'Paid', 'Collected'];
     if (!status || !allowed.includes(status))
@@ -430,14 +663,30 @@ app.patch('/api/orders/:id/status', async (req, res) => {
     res.json({ message: 'Order status updated to ' + status, order: data });
 });
 
-app.get('/api/orders/:id/status', async (req, res) => {
+app.get('/api/orders/:id/status', ...requireStudent, async (req, res) => {
     const { data: order, error } = await supabase
-        .from('orders').select('status').eq('id', req.params.id).single();
-    if (error || !order) return res.json({ status: 'Not Found' });
+        .from('orders').select('status, student_email').eq('id', req.params.id).single();
+    if (error || !order) return res.status(404).json({ status: 'Not Found' });
+    if (String(order.student_email || '').toLowerCase() !== req.user.email) {
+        return res.status(403).json({ message: 'Forbidden: you do not own this order.' });
+    }
     res.json({ status: order.status });
 });
 
-app.post('/api/orders/:id/payment-done', async (req, res) => {
+app.post('/api/orders/:id/payment-done', ...requireStudent, async (req, res) => {
+    const { data: existingOrder, error: fetchErr } = await supabase
+        .from('orders').select('*').eq('id', req.params.id).single();
+    if (fetchErr || !existingOrder) return res.status(404).json({ message: 'Order not found' });
+
+    if (String(existingOrder.student_email || '').toLowerCase() !== req.user.email) {
+        return res.status(403).json({ message: 'Forbidden: you do not own this order.' });
+    }
+    if (existingOrder.status !== 'Approved') {
+        return res.status(400).json({
+            message: `Payment cannot be completed for an order with status "${existingOrder.status}". Order must be Approved first.`
+        });
+    }
+
     let tokenNumber = '';
     let attempts = 0;
     while (!tokenNumber && attempts < 20) {
@@ -459,54 +708,59 @@ app.post('/api/orders/:id/payment-done', async (req, res) => {
 
     const orderDetails = order.items.map(i =>
         `<tr>
-            <td style="padding:8px 12px;border-bottom:1px solid #eee">${i.qty}x ${i.name}</td>
-            <td style="padding:8px 12px;border-bottom:1px solid #eee;text-align:right">₹${i.price * i.qty}</td>
+            <td style="padding:8px 12px;border-bottom:1px solid #eee">${escapeHtml(i.qty)}x ${escapeHtml(i.name)}</td>
+            <td style="padding:8px 12px;border-bottom:1px solid #eee;text-align:right">₹${escapeHtml(i.price * i.qty)}</td>
         </tr>`
     ).join('');
 
     transporter.sendMail({
         from: `"CanteenGo" <${process.env.GMAIL_USER}>`,
         to: order.student_email,
-        subject: `✅ Payment Successful — Your Token: ${tokenNumber}`,
+        subject: `✅ Demo Payment Confirmed — Your Token: ${tokenNumber}`,
         html: `
         <div style="font-family:Segoe UI,sans-serif;max-width:500px;margin:auto;background:#f9f9f9;border-radius:12px;overflow:hidden;">
             <div style="background:#ff5722;padding:24px;text-align:center">
                 <h1 style="color:white;margin:0;font-size:26px">🍽️ CanteenGo</h1>
-                <p style="color:#ffe0d6;margin:6px 0 0;font-size:14px">Payment Confirmed!</p>
+                <p style="color:#ffe0d6;margin:6px 0 0;font-size:14px">Simulated Demo Payment Confirmed</p>
             </div>
             <div style="padding:32px;background:#fff">
-                <p style="color:#333;font-size:15px">Hi <strong>${order.student_email}</strong>,</p>
-                <p style="color:#555">Your payment was successful. Show this token at the counter to collect your food.</p>
+                <p style="color:#333;font-size:15px">Hi <strong>${escapeHtml(order.student_email)}</strong>,</p>
+                <p style="color:#555">Your simulated demo payment was recorded. Show this token at the counter to collect your food.</p>
                 <div style="background:#fff3e0;border:2px dashed #ff5722;border-radius:12px;padding:20px;text-align:center;margin:24px 0">
                     <p style="color:#888;font-size:12px;margin:0 0 6px;text-transform:uppercase;letter-spacing:1px">Your Token Number</p>
-                    <h2 style="color:#ff5722;font-size:42px;margin:0;letter-spacing:6px;font-weight:900">${tokenNumber}</h2>
+                    <h2 style="color:#ff5722;font-size:42px;margin:0;letter-spacing:6px;font-weight:900">${escapeHtml(tokenNumber)}</h2>
                 </div>
                 <p style="color:#555;font-weight:600;margin-bottom:8px">Items Ordered:</p>
                 <table style="width:100%;border-collapse:collapse;background:#f9f9f9;border-radius:8px;overflow:hidden">
                     ${orderDetails}
                     <tr style="background:#fff3e0">
-                        <td style="padding:10px 12px;font-weight:700;color:#333">Total Paid</td>
-                        <td style="padding:10px 12px;font-weight:700;color:#ff5722;text-align:right">${order.total}</td>
+                        <td style="padding:10px 12px;font-weight:700;color:#333">Total (Simulated)</td>
+                        <td style="padding:10px 12px;font-weight:700;color:#ff5722;text-align:right">${escapeHtml(order.total)}</td>
                     </tr>
                 </table>
                 <p style="color:#888;font-size:13px;margin-top:24px">📌 Walk up to the canteen counter and show your token number. The staff will hand you your food!</p>
-                <p style="color:#b2bec3;font-size:11px;margin-top:16px">Reg No: ${order.student_reg_num}</p>
+                <p style="color:#b2bec3;font-size:11px;margin-top:16px">Reg No: ${escapeHtml(order.student_reg_num)}</p>
             </div>
         </div>
         `
     }, (err) => { if (err) console.error('Token email error:', err.message); });
 
-    res.status(200).json({ message: 'Payment confirmed!', tokenNumber });
+    res.status(200).json({
+        message: 'Simulated demo payment confirmed!',
+        simulatedPayment: true,
+        paymentMode: 'SIMULATED_DEMO',
+        tokenNumber
+    });
 });
 
-app.patch('/api/orders/:id/collected', async (req, res) => {
+app.patch('/api/orders/:id/collected', ...requireAdmin, async (req, res) => {
     const { data, error } = await supabase
         .from('orders').update({ status: 'Collected' }).eq('id', req.params.id).select().single();
     if (error || !data) return res.status(404).json({ message: 'Order not found' });
     res.json({ message: 'Order marked as collected', order: data });
 });
 
-app.get('/api/admin/tokens', async (req, res) => {
+app.get('/api/admin/tokens', ...requireAdmin, async (req, res) => {
     const { data, error } = await supabase
         .from('orders').select('*').in('status', ['Paid', 'Collected'])
         .order('created_at', { ascending: false });
@@ -524,8 +778,35 @@ async function startServer() {
     await seedMenuItems();
     app.listen(PORT, () => console.log(`🚀 Server running on http://localhost:${PORT}`));
 }
-app.post(`/bot${process.env.TELEGRAM_BOT_TOKEN}`, (req, res) => {
-    bot.processUpdate(req.body);
-    res.sendStatus(200);
-});
-startServer();
+if (process.env.TELEGRAM_BOT_TOKEN) {
+    app.post(`/bot${process.env.TELEGRAM_BOT_TOKEN}`, (req, res) => {
+        const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+        if (!expectedSecret) {
+            if (process.env.NODE_ENV === 'production') {
+                return res.status(503).json({ message: 'Telegram webhook secret is not configured.' });
+            }
+        } else {
+            const provided = String(req.headers['x-telegram-bot-api-secret-token'] || '');
+            if (!timingSafeEqualString(provided, expectedSecret)) {
+                return res.sendStatus(403);
+            }
+        }
+        bot.processUpdate(req.body);
+        res.sendStatus(200);
+    });
+}
+if (require.main === module) {
+    startServer();
+}
+
+module.exports = {
+    app,
+    startServer,
+    setDependencies,
+    isBcryptHash,
+    timingSafeEqualString,
+    escapeHtml,
+    signStudentToken,
+    signAdminToken,
+    SENTINEL_PASSWORDS
+};

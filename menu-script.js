@@ -28,7 +28,51 @@ document.addEventListener('DOMContentLoaded', function() {
     var contactModal = document.getElementById('contact-modal-overlay');
     var closeContactBtn = document.getElementById('close-contact-btn');
 
- const SERVER = "https://smart-food-ordering-system-for-students-sm2n.onrender.com";
+    const SERVER = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+        ? 'http://localhost:3000'
+        : 'https://smart-food-ordering-system-for-students-sm2n.onrender.com';
+
+    function escapeHtml(str) {
+        return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function clearStudentSession() {
+        localStorage.removeItem('canteenToken');
+        localStorage.removeItem('canteenUser');
+        localStorage.removeItem('studentRegNum');
+        localStorage.removeItem('canteenCart');
+    }
+
+    async function authFetch(url, options) {
+        var opts = options ? Object.assign({}, options) : {};
+        var token = localStorage.getItem('canteenToken');
+        if (!token) {
+            clearStudentSession();
+            window.location.href = 'index.html';
+            throw new Error('Not authenticated');
+        }
+        opts.headers = Object.assign({}, opts.headers || {}, {
+            'Authorization': 'Bearer ' + token
+        });
+        var res = await fetch(url, opts);
+        if (res.status === 401) {
+            clearStudentSession();
+            alert('Your session has expired. Please log in again.');
+            window.location.href = 'index.html';
+            throw new Error('Session expired');
+        }
+        return res;
+    }
+
+    if (!localStorage.getItem('canteenToken')) {
+        window.location.href = 'index.html';
+        return;
+    }
     // ==========================================
     // 1. FETCH LIVE MENU FROM DATABASE
     // ==========================================
@@ -60,20 +104,21 @@ document.addEventListener('DOMContentLoaded', function() {
             var vegTag = item.veg ? '<span class="diet-tag veg"><i class="fas fa-leaf"></i> Veg</span>' : '<span class="diet-tag non-veg"><i class="fas fa-bone"></i> Non-Veg</span>';
             var stockTag = item.inStock ? '' : '<span class="tag" style="background:red; color:white; font-weight:bold"><i class="fas fa-ban"></i> Sold Out</span>';
             var opacityStyle = item.inStock ? '' : 'opacity: 0.5; filter: grayscale(80%); pointer-events: none;';
+            var safeId = Number(item.id);
             var buttonHTML = item.inStock 
-                ? '<button class="btn-add" data-id="' + item.id + '">+ Add</button>'
+                ? '<button class="btn-add" data-id="' + safeId + '">+ Add</button>'
                 : '<button style="background:grey; color:white; border:none; padding:6px 12px; border-radius:15px;" disabled>Unavailable</button>';
 
             menuGrid.innerHTML +=
                 '<div class="menu-card" style="' + opacityStyle + '">' +
                   '<div class="card-header">' + popularTag + vegTag + stockTag + '</div>' +
-                  '<div class="card-icon">' + item.icon + '</div>' +
-                  '<h3 class="card-title">' + item.name + '</h3>' +
-                  '<p class="card-desc">' + item.desc + '</p>' +
+                  '<div class="card-icon">' + escapeHtml(item.icon) + '</div>' +
+                  '<h3 class="card-title">' + escapeHtml(item.name) + '</h3>' +
+                  '<p class="card-desc">' + escapeHtml(item.desc) + '</p>' +
                   '<div class="card-bottom">' +
                     '<div class="price-time">' +
-                      '<span class="price">&#8377;' + item.price + '</span>' +
-                      '<span class="time"><i class="fas fa-clock"></i> ' + item.time + ' min</span>' +
+                      '<span class="price">&#8377;' + escapeHtml(item.price) + '</span>' +
+                      '<span class="time"><i class="fas fa-clock"></i> ' + escapeHtml(item.time) + ' min</span>' +
                     '</div>' +
                     buttonHTML +
                   '</div>' +
@@ -122,15 +167,15 @@ document.addEventListener('DOMContentLoaded', function() {
                 cartItemsContainer.innerHTML +=
                     '<div class="cart-item-row" data-id="' + itemId + '">' +
                       '<div class="item-info">' +
-                        '<div class="item-icon">' + item.icon + '</div>' +
+                        '<div class="item-icon">' + escapeHtml(item.icon) + '</div>' +
                         '<div class="item-text">' +
-                          '<span class="item-name">' + item.name + '</span>' +
-                          '<span class="item-price">&#8377;' + item.price + '</span>' +
+                          '<span class="item-name">' + escapeHtml(item.name) + '</span>' +
+                          '<span class="item-price">&#8377;' + escapeHtml(item.price) + '</span>' +
                         '</div>' +
                       '</div>' +
                       '<div class="quantity-controls">' +
                         '<button class="qty-btn dec-qty"><i class="fas fa-minus"></i></button>' +
-                        '<span class="qty-num">' + quantity + '</span>' +
+                        '<span class="qty-num">' + Number(quantity) + '</span>' +
                         '<button class="qty-btn inc-qty"><i class="fas fa-plus"></i></button>' +
                       '</div>' +
                     '</div>';
@@ -180,44 +225,49 @@ document.addEventListener('DOMContentLoaded', function() {
         var currentTotal = cartTotalPrice.dataset.total || '0';
         var currentTotalDisplay = '\u20B9' + currentTotal;
         var studentRegNum = JSON.parse(localStorage.getItem('studentRegNum')) || 'Unknown ID';
-        var studentData = JSON.parse(localStorage.getItem('canteenUser')) || { email: 'student@gmail.com' };
         var orderItems = Object.keys(cart).map(id => {
             var item = menuItems.find(i => i.id === parseInt(id));
-            return { name: item.name, price: item.price, qty: cart[id] };
-        });
+            return item ? { id: item.id, name: item.name, qty: cart[id] } : null;
+        }).filter(Boolean);
         
         cartModal.classList.remove('open');
         alert('Sending order... Please wait while the owner reviews it.');
         placeOrderBtn.disabled = true;
         
         try {
-            var response = await fetch(SERVER + '/api/orders', {
+            var response = await authFetch(SERVER + '/api/orders', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ studentEmail: studentData.email, studentRegNum: studentRegNum, items: orderItems, total: currentTotalDisplay })
+                body: JSON.stringify({ studentRegNum: studentRegNum, items: orderItems })
             });
             var data = await response.json();
             if (response.ok) {
                 var orderId = data.orderId;
+                var serverTotalDisplay = data.total || currentTotalDisplay;
                 finalPayBtn.dataset.orderId = orderId;
                 
                 var checkInterval = setInterval(async function() {
-                    var statusRes = await fetch(SERVER + '/api/orders/' + orderId + '/status');
-                    var statusData = await statusRes.json();
-                    if (statusData.status === 'Approved') {
+                    try {
+                        var statusRes = await authFetch(SERVER + '/api/orders/' + orderId + '/status');
+                        var statusData = await statusRes.json();
+                        if (statusData.status === 'Approved') {
+                            clearInterval(checkInterval);
+                            alert('SUCCESS! Owner approved your order. Proceeding to simulated demo payment.');
+                            paymentModal.classList.add('open');
+                            finalPayBtn.textContent = 'Simulate Pay ' + serverTotalDisplay;
+                            placeOrderBtn.disabled = false;
+                        } else if (statusData.status === 'Rejected') {
+                            clearInterval(checkInterval);
+                            alert('Your order was declined. Please try again.');
+                            placeOrderBtn.disabled = false;
+                        }
+                    } catch (pollErr) {
                         clearInterval(checkInterval);
-                        alert('SUCCESS! Owner approved your order. Proceeding to payment.');
-                        paymentModal.classList.add('open');
-                        finalPayBtn.textContent = 'Proceed to Pay ' + currentTotalDisplay;
-                        placeOrderBtn.disabled = false;
-                    } else if (statusData.status === 'Rejected') {
-                        clearInterval(checkInterval);
-                        alert('Your order was declined. Please try again.');
                         placeOrderBtn.disabled = false;
                     }
                 }, 3000);
             } else {
-                alert('Error placing order.');
+                alert(data.message || 'Error placing order.');
                 placeOrderBtn.disabled = false;
             }
         } catch (error) {
@@ -233,31 +283,47 @@ document.addEventListener('DOMContentLoaded', function() {
         var orderId = finalPayBtn.dataset.orderId;
         var tokenNumber = '';
 
-        if (orderId) {
-            try {
-                var payRes = await fetch(SERVER + '/api/orders/' + orderId + '/payment-done', { method: 'POST' });
-                var payData = await payRes.json();
-                tokenNumber = payData.tokenNumber || ('#' + Math.floor(1000 + Math.random() * 9000));
-            } catch (e) {
-                console.warn(e);
-                tokenNumber = '#' + Math.floor(1000 + Math.random() * 9000);
+        if (!orderId) {
+            alert('No active order found.');
+            finalPayBtn.textContent = 'Proceed to Pay';
+            finalPayBtn.disabled = false;
+            return;
+        }
+
+        try {
+            var payRes = await authFetch(SERVER + '/api/orders/' + orderId + '/payment-done', { method: 'POST' });
+            var payData = await payRes.json();
+            if (!payRes.ok || !payData.tokenNumber) {
+                alert(payData.message || 'Payment verification failed.');
+                finalPayBtn.textContent = 'Proceed to Pay';
+                finalPayBtn.style.backgroundColor = '#3b82f6';
+                finalPayBtn.disabled = false;
+                return;
             }
+            tokenNumber = payData.tokenNumber;
+        } catch (e) {
+            alert('Payment request failed. Please try again.');
+            finalPayBtn.textContent = 'Proceed to Pay';
+            finalPayBtn.style.backgroundColor = '#3b82f6';
+            finalPayBtn.disabled = false;
+            return;
         }
 
         setTimeout(function() {
             paymentModal.classList.remove('open');
 
-            // Show a styled token popup instead of plain alert
+            // Show a styled token popup (clearly labelled as simulated demo payment)
             var overlay = document.createElement('div');
             overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.75);z-index:9999;display:flex;align-items:center;justify-content:center';
             overlay.innerHTML =
                 '<div style="background:#fff;border-radius:20px;padding:40px 36px;max-width:360px;width:90%;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,0.4)">' +
                     '<div style="font-size:52px;margin-bottom:12px">🎉</div>' +
-                    '<h2 style="color:#333;margin:0 0 6px;font-size:22px">Payment Successful!</h2>' +
+                    '<h2 style="color:#333;margin:0 0 6px;font-size:22px">Demo Payment Confirmed!</h2>' +
+                    '<p style="color:#d97706;font-size:12px;font-weight:600;margin-bottom:8px">Simulated Payment Mode (No real charge)</p>' +
                     '<p style="color:#888;font-size:14px;margin-bottom:24px">Check your email for your token & order details.</p>' +
                     '<div style="background:#fff3e0;border:2px dashed #ff5722;border-radius:12px;padding:18px;margin-bottom:24px">' +
                         '<p style="color:#888;font-size:11px;margin:0 0 4px;text-transform:uppercase;letter-spacing:1px">Your Token</p>' +
-                        '<h1 style="color:#ff5722;font-size:40px;margin:0;letter-spacing:5px;font-weight:900">' + tokenNumber + '</h1>' +
+                        '<h1 style="color:#ff5722;font-size:40px;margin:0;letter-spacing:5px;font-weight:900">' + escapeHtml(tokenNumber) + '</h1>' +
                     '</div>' +
                     '<p style="color:#555;font-size:13px;margin-bottom:24px">📌 Show this token at the canteen counter to collect your food!</p>' +
                     '<button id="token-ok-btn" style="background:#ff5722;color:white;border:none;padding:12px 32px;border-radius:10px;font-size:15px;font-weight:700;cursor:pointer">Got it!</button>' +
@@ -309,8 +375,7 @@ document.addEventListener('DOMContentLoaded', function() {
     }
     if(cancelLogoutBtn) cancelLogoutBtn.addEventListener('click', function() { logoutModal.classList.remove('open'); });
     if(confirmLogoutBtn) confirmLogoutBtn.addEventListener('click', function() {
-        localStorage.removeItem('studentRegNum');
-        localStorage.removeItem('canteenCart');
+        clearStudentSession();
         window.location.href = 'index.html';
     });
 
@@ -334,23 +399,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // ---- ACTION FUNCTIONS ----
 
-    // Add a new menu item to the DB and reload the menu
-    async function aiAddMenuItem(itemData) {
-        const res = await fetch(SERVER + '/api/menu', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(itemData)
-        });
-        const data = await res.json();
-        if (res.ok) {
-            await loadLiveMenu(); // Refresh menu on page
-            return { success: true, item: data.item };
-        } else {
-            return { success: false, message: data.message };
-        }
-    }
-
-    // Add items to cart only (AI cannot place orders)
+    // Add items to cart only (AI cannot modify menu or place orders)
     function aiAddToCart(itemNames, quantities) {
         var notFound = [];
         var added = [];
@@ -388,19 +437,16 @@ document.addEventListener('DOMContentLoaded', function() {
             "CANTEEN: Open Lunch 12-2PM weekdays. Avg wait 5 min.\n" +
             "Contact: lagadapati.sai@gmail.com | +91 9849165987.\n\n" +
             "CURRENT MENU:\n" + menuList + "\n\n" +
-            "YOU HAVE TWO SPECIAL POWERS — use them by returning JSON actions:\n\n" +
-            "POWER 1 — ADD MENU ITEM:\n" +
-            "If the user asks to add a new item to the menu (e.g. 'add Poha to the menu'), respond with ONLY this JSON (no extra text):\n" +
-            '{"action":"add_menu_item","name":"...","desc":"...","price":0,"time":0,"veg":true,"category":"Breakfast|Lunch|Snacks|Drinks|Non-veg","icon":"emoji"}\n\n' +
-            "POWER 2 — ADD TO CART:\n" +
+            "YOU HAVE ONE SPECIAL POWER — use it by returning a JSON action:\n\n" +
+            "ADD TO CART:\n" +
             "If the user asks to add items to their cart (e.g. 'add 2 masala dosa', 'I want vada pav', 'add chai for me'), respond with ONLY this JSON (no extra text):\n" +
             '{"action":"add_to_cart","items":["Masala Dosa","Masala Chai"],"quantities":[2,1]}\n\n' +
             "IMPORTANT RULES:\n" +
-            "- For add_menu_item and add_to_cart, return ONLY the raw JSON, nothing else.\n" +
+            "- For add_to_cart, return ONLY the raw JSON, nothing else.\n" +
+            "- You CANNOT add, edit, or delete menu items. Only canteen admins can manage the menu.\n" +
             "- You can ONLY add items to the cart. You CANNOT place, submit or confirm orders. If the user asks to place/submit/confirm an order, tell them to click the 'My Order' button themselves.\n" +
             "- For all other questions (menu info, recommendations, how to order, etc.), reply normally in friendly text with emojis.\n" +
-            "- Keep normal answers short and helpful.\n" +
-            "- Categories must be exactly: Breakfast, Lunch, Snacks, Drinks, Non-veg";
+            "- Keep normal answers short and helpful.";
     }
 
     var conversationHistory = [];
@@ -410,13 +456,19 @@ document.addEventListener('DOMContentLoaded', function() {
         closeAiBtn.addEventListener('click', function() { aiSidebar.classList.remove('open'); });
 
         function formatMessage(text) {
-            return text.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>');
+            return escapeHtml(text).replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>');
         }
 
-        function addMessage(text, sender) {
+        function addMessage(text, sender, isTrustedHtml) {
             var div = document.createElement('div');
             div.className = 'message ' + (sender === 'user' ? 'user-message' : 'bot-message');
-            div.innerHTML = sender === 'bot' ? formatMessage(text) : text;
+            if (sender === 'user') {
+                div.textContent = text;
+            } else if (isTrustedHtml) {
+                div.innerHTML = text;
+            } else {
+                div.innerHTML = formatMessage(text);
+            }
             chatWindow.appendChild(div);
             chatWindow.scrollTop = chatWindow.scrollHeight;
         }
@@ -439,7 +491,7 @@ document.addEventListener('DOMContentLoaded', function() {
             try {
                 var messages = [{ role: 'system', content: getSystemPrompt() }].concat(conversationHistory);
 
-                var response = await fetch(SERVER + '/api/ai/chat', {
+                var response = await authFetch(SERVER + '/api/ai/chat', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ messages: messages })
@@ -461,41 +513,19 @@ document.addEventListener('DOMContentLoaded', function() {
                         parsed = JSON.parse(cleaned);
                     } catch(e) { parsed = null; }
 
-                    if (parsed && parsed.action === 'add_menu_item') {
-                        // --- HANDLE ADD MENU ITEM ---
-                        addMessage('⏳ Adding <strong>' + parsed.name + '</strong> to the menu...', 'bot');
-                        var result = await aiAddMenuItem({
-                            name: parsed.name,
-                            desc: parsed.desc || '',
-                            price: parsed.price || 0,
-                            time: parsed.time || 5,
-                            veg: parsed.veg !== false,
-                            category: parsed.category || 'Snacks',
-                            popular: false,
-                            icon: parsed.icon || '🍽️'
-                        });
-                        if (result.success) {
-                            addMessage(
-                                '✅ Done! <strong>' + result.item.name + '</strong> has been added to the menu for ₹' + result.item.price + '! 🎉 The menu has been refreshed.',
-                                'bot'
-                            );
-                        } else {
-                            addMessage('❌ Could not add item: ' + result.message, 'bot');
-                        }
-
-                    } else if (parsed && parsed.action === 'add_to_cart') {
+                    if (parsed && parsed.action === 'add_to_cart' && Array.isArray(parsed.items)) {
                         // --- HANDLE ADD TO CART ---
                         var result = aiAddToCart(parsed.items, parsed.quantities);
                         if (result.added.length > 0) {
-                            var summary = result.added.map(i => i.qty + 'x ' + i.name).join(', ');
+                            var summary = result.added.map(i => escapeHtml(i.qty) + 'x ' + escapeHtml(i.name)).join(', ');
                             var msg = '🛒 Added to your cart: <strong>' + summary + '</strong>!';
                             if (result.notFound.length > 0) {
-                                msg += '<br>⚠️ Could not find: ' + result.notFound.join(', ');
+                                msg += '<br>⚠️ Could not find: ' + result.notFound.map(escapeHtml).join(', ');
                             }
                             msg += '<br><br>Click <strong>My Order</strong> button at the top to review and place your order 👆';
-                            addMessage(msg, 'bot');
+                            addMessage(msg, 'bot', true);
                         } else {
-                            addMessage('❌ Could not find: ' + result.notFound.join(', ') + '. Please check the item name and try again.', 'bot');
+                            addMessage('❌ Could not find: ' + result.notFound.map(escapeHtml).join(', ') + '. Please check the item name and try again.', 'bot', true);
                         }
 
                     } else {

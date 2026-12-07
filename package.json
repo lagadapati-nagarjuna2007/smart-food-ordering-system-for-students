@@ -4,7 +4,7 @@
   "description": "Many students go to the canteen and they have to wait in a queue sometimes it takes much time to get the food for students and also lunch break is very limited in time so to reduce it we have introducing a smart online food ordering system for students to order the food before the lunch time and we get the food on time.",
   "main": "menu-script.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test tests/*.test.js",
     "start": "node server.js"
   },
   "keywords": [],
@@ -14,10 +14,13 @@
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
     "@supabase/supabase-js": "^2.101.1",
+    "bcryptjs": "^3.0.3",
     "cors": "^2.8.6",
     "dotenv": "^16.6.1",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.7.5",
     "google-auth-library": "^10.6.2",
+    "jsonwebtoken": "^9.0.3",
     "node-cron": "^4.2.1",
     "node-telegram-bot-api": "^0.63.0",
     "nodemailer": "^8.0.1"

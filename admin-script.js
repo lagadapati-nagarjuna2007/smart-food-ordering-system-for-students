@@ -2,7 +2,43 @@
 // CanteenGo — Admin Panel Script
 // ============================================================
 
-const SERVER = "https://smart-food-ordering-system-for-students-sm2n.onrender.com";
+const SERVER = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+    ? 'http://localhost:3000'
+    : 'https://smart-food-ordering-system-for-students-sm2n.onrender.com';
+
+function escapeHtml(str) {
+    return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function forceAdminLogout() {
+    sessionStorage.removeItem('adminToken');
+    document.getElementById('admin-layout').style.display = 'none';
+    document.getElementById('login-screen').style.display = 'flex';
+}
+
+async function adminFetch(url, options) {
+    var opts = options ? Object.assign({}, options) : {};
+    var token = sessionStorage.getItem('adminToken');
+    if (!token) {
+        forceAdminLogout();
+        throw new Error('Admin not authenticated');
+    }
+    opts.headers = Object.assign({}, opts.headers || {}, {
+        'Authorization': 'Bearer ' + token
+    });
+    var res = await fetch(url, opts);
+    if (res.status === 401 || res.status === 403) {
+        forceAdminLogout();
+        showToast('Admin session expired. Please log in again.', 'error');
+        throw new Error('Admin session expired');
+    }
+    return res;
+}
 
 // Wake up Render server on page load (prevents cold-start delay)
 fetch(SERVER + '/api/config').catch(() => {});
@@ -112,8 +148,8 @@ async function handleLogin() {
             body: JSON.stringify({ username: user, password: pass })
         });
         var data = await res.json();
-        if (res.ok && data.success) {
-            sessionStorage.setItem('adminLoggedIn', 'true');
+        if (res.ok && data.success && data.token) {
+            sessionStorage.setItem('adminToken', data.token);
             document.getElementById('login-screen').style.display = 'none';
             document.getElementById('admin-layout').style.display = 'flex';
             err.style.display = 'none';
@@ -131,14 +167,14 @@ async function handleLogin() {
 }
 
 // Auto-login if session exists
-if (sessionStorage.getItem('adminLoggedIn') === 'true') {
+if (sessionStorage.getItem('adminToken')) {
     document.getElementById('login-screen').style.display  = 'none';
     document.getElementById('admin-layout').style.display  = 'flex';
     initAdmin();
 }
 
 document.getElementById('admin-logout-btn').addEventListener('click', function() {
-    sessionStorage.removeItem('adminLoggedIn');
+    sessionStorage.removeItem('adminToken');
     location.reload();
 });
 
@@ -184,7 +220,7 @@ async function loadDashboard() {
         document.getElementById('stat-menu-count').textContent = menuData.length;
 
         // Load orders
-        var ordersRes = await fetch(SERVER + '/api/admin/orders');
+        var ordersRes = await adminFetch(SERVER + '/api/admin/orders');
         var ordersData = await ordersRes.json();
         allOrders = ordersData;
 
@@ -233,35 +269,50 @@ function renderMenuTable(items) {
         return;
     }
     tbody.innerHTML = items.map(function(item) {
+        var safeId = Number(item.id);
         return '<tr>' +
-            '<td class="item-icon-cell">' + item.icon + '</td>' +
-            '<td><span class="item-name">' + item.name + '</span></td>' +
-            '<td><span class="badge badge-cat">' + item.category + '</span></td>' +
-            '<td><strong style="color:#c0caf5">₹' + item.price + '</strong></td>' +
-            '<td>' + item.time + ' min</td>' +
+            '<td class="item-icon-cell">' + escapeHtml(item.icon) + '</td>' +
+            '<td><span class="item-name">' + escapeHtml(item.name) + '</span></td>' +
+            '<td><span class="badge badge-cat">' + escapeHtml(item.category) + '</span></td>' +
+            '<td><strong style="color:#c0caf5">₹' + escapeHtml(item.price) + '</strong></td>' +
+            '<td>' + escapeHtml(item.time) + ' min</td>' +
             '<td><span class="badge ' + (item.veg ? 'badge-veg' : 'badge-nonveg') + '">' +
                 (item.veg ? '🌿 Veg' : '🍗 Non-Veg') + '</span></td>' +
             '<td>' +
                 '<label class="toggle-switch">' +
-                    '<input type="checkbox" ' + (item.inStock ? 'checked' : '') +
-                    ' onchange="toggleStock(' + item.id + ', this)">' +
+                    '<input type="checkbox" class="js-toggle-stock" data-id="' + safeId + '" ' + (item.inStock ? 'checked' : '') + '>' +
                     '<span class="toggle-slider"></span>' +
                 '</label>' +
             '</td>' +
             '<td>' +
                 '<div class="actions-cell">' +
-                    '<button class="btn-edit" onclick="openEditModal(' + item.id + ')"><i class="fas fa-pen"></i> Edit</button>' +
-                    '<button class="btn-danger" onclick="openDeleteModal(' + item.id + ', \'' + item.name.replace(/'/g, "\\'") + '\')"><i class="fas fa-trash"></i></button>' +
+                    '<button class="btn-edit" data-action="edit" data-id="' + safeId + '"><i class="fas fa-pen"></i> Edit</button>' +
+                    '<button class="btn-danger" data-action="delete" data-id="' + safeId + '"><i class="fas fa-trash"></i></button>' +
                 '</div>' +
             '</td>' +
         '</tr>';
     }).join('');
 }
 
+document.getElementById('menu-table-body').addEventListener('change', function(e) {
+    var checkbox = e.target.closest('.js-toggle-stock');
+    if (!checkbox) return;
+    toggleStock(Number(checkbox.getAttribute('data-id')), checkbox);
+});
+
+document.getElementById('menu-table-body').addEventListener('click', function(e) {
+    var btn = e.target.closest('button[data-action]');
+    if (!btn) return;
+    var itemId = Number(btn.getAttribute('data-id'));
+    var action = btn.getAttribute('data-action');
+    if (action === 'edit') openEditModal(itemId);
+    if (action === 'delete') openDeleteModal(itemId);
+});
+
 // Toggle stock directly from table
 async function toggleStock(itemId, checkbox) {
     try {
-        var res = await fetch(SERVER + '/api/menu/' + itemId + '/toggle-stock', { method: 'PATCH' });
+        var res = await adminFetch(SERVER + '/api/menu/' + itemId + '/toggle-stock', { method: 'PATCH' });
         var data = await res.json();
         showToast(data.inStock ? '✅ Item marked In Stock' : '🔴 Item marked Out of Stock', 'success');
     } catch (err) {
@@ -361,14 +412,14 @@ document.getElementById('save-item-btn').addEventListener('click', async functio
         var res, data;
         if (editingItemId !== null) {
             // EDIT existing item
-            res  = await fetch(SERVER + '/api/menu/' + editingItemId, {
+            res  = await adminFetch(SERVER + '/api/menu/' + editingItemId, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
             });
         } else {
             // ADD new item
-            res  = await fetch(SERVER + '/api/menu', {
+            res  = await adminFetch(SERVER + '/api/menu', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
@@ -392,9 +443,10 @@ document.getElementById('save-item-btn').addEventListener('click', async functio
 });
 
 // ── DELETE ITEM ──
-function openDeleteModal(itemId, itemName) {
+function openDeleteModal(itemId) {
+    var item = allMenuItems.find(function(i) { return i.id === itemId; });
     deletingItemId = itemId;
-    document.getElementById('delete-item-name').textContent = itemName;
+    document.getElementById('delete-item-name').textContent = item ? item.name : '';
     document.getElementById('delete-modal').classList.add('open');
 }
 document.getElementById('cancel-delete-btn').addEventListener('click', function() {
@@ -403,7 +455,7 @@ document.getElementById('cancel-delete-btn').addEventListener('click', function(
 document.getElementById('confirm-delete-btn').addEventListener('click', async function() {
     if (!deletingItemId) return;
     try {
-        var res = await fetch(SERVER + '/api/menu/' + deletingItemId, { method: 'DELETE' });
+        var res = await adminFetch(SERVER + '/api/menu/' + deletingItemId, { method: 'DELETE' });
         var data = await res.json();
         if (res.ok) {
             showToast('🗑️ Item deleted!', 'success');
@@ -425,7 +477,7 @@ async function loadOrders() {
     document.getElementById('orders-table-body').innerHTML =
         '<tr class="loading-row"><td colspan="7"><i class="fas fa-spinner fa-spin"></i> Loading...</td></tr>';
     try {
-        var res = await fetch(SERVER + '/api/admin/orders');
+        var res = await adminFetch(SERVER + '/api/admin/orders');
         allOrders = await res.json();
         applyOrderFilter();
     } catch (err) {
@@ -456,33 +508,35 @@ function renderOrdersTable(orders, tbodyId, compact) {
             : '—';
         var shortSummary = itemSummary.length > 35 ? itemSummary.substring(0, 35) + '…' : itemSummary;
         var time = order.created_at ? new Date(order.created_at).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' }) : '—';
+        var safeOrderId = escapeHtml(order.id);
+        var safeStatus = escapeHtml(order.status);
 
         var actionButtons = '';
         if (!compact) {
             if (order.status === 'Pending') {
                 actionButtons =
-                    '<button class="btn-accept" onclick="updateOrderStatus(\'' + order.id + '\', \'Approved\', event)"><i class="fas fa-check"></i> Accept</button> ' +
-                    '<button class="btn-reject" onclick="updateOrderStatus(\'' + order.id + '\', \'Rejected\', event)"><i class="fas fa-times"></i> Reject</button>';
+                    '<button class="btn-accept" data-action="status" data-order-id="' + safeOrderId + '" data-status="Approved"><i class="fas fa-check"></i> Accept</button> ' +
+                    '<button class="btn-reject" data-action="status" data-order-id="' + safeOrderId + '" data-status="Rejected"><i class="fas fa-times"></i> Reject</button>';
             } else {
                 actionButtons = '<span style="color:#565f89;font-size:12px;">—</span>';
             }
         }
 
-        var row = '<tr style="cursor:pointer" onclick="openOrderModal(\'' + order.id + '\')">' +
-            '<td>' + (order.student_email || '—') + '</td>' +
-            '<td>' + (order.student_reg_num || '—') + '</td>';
+        var row = '<tr style="cursor:pointer" data-order-id="' + safeOrderId + '">' +
+            '<td>' + escapeHtml(order.student_email || '—') + '</td>' +
+            '<td>' + escapeHtml(order.student_reg_num || '—') + '</td>';
 
         if (!compact) {
-            row += '<td title="' + itemSummary + '">' + shortSummary + '</td>';
+            row += '<td title="' + escapeHtml(itemSummary) + '">' + escapeHtml(shortSummary) + '</td>';
         }
 
         row +=
-            '<td><strong style="color:#c0caf5">' + (order.total || '—') + '</strong></td>' +
-            '<td><span class="status-badge status-' + order.status + '">' + order.status + '</span></td>' +
-            '<td>' + time + '</td>';
+            '<td><strong style="color:#c0caf5">' + escapeHtml(order.total || '—') + '</strong></td>' +
+            '<td><span class="status-badge status-' + safeStatus + '">' + safeStatus + '</span></td>' +
+            '<td>' + escapeHtml(time) + '</td>';
 
         if (!compact) {
-            row += '<td onclick="event.stopPropagation()">' + actionButtons + '</td>';
+            row += '<td class="orders-actions-cell">' + actionButtons + '</td>';
         }
 
         row += '</tr>';
@@ -490,28 +544,45 @@ function renderOrdersTable(orders, tbodyId, compact) {
     }).join('');
 }
 
+document.getElementById('orders-table-body').addEventListener('click', function(e) {
+    var statusBtn = e.target.closest('button[data-action="status"]');
+    if (statusBtn) {
+        e.stopPropagation();
+        updateOrderStatus(
+            statusBtn.getAttribute('data-order-id'),
+            statusBtn.getAttribute('data-status'),
+            e
+        );
+        return;
+    }
+    if (e.target.closest('.orders-actions-cell')) return;
+    var row = e.target.closest('tr[data-order-id]');
+    if (row) openOrderModal(row.getAttribute('data-order-id'));
+});
+
 function openOrderModal(orderId) {
     var order = allOrders.find(function(o) { return o.id === orderId; });
     if (!order) return;
     var itemsList = Array.isArray(order.items)
         ? order.items.map(function(i) {
-            return '<li><span>' + i.qty + 'x ' + i.name + '</span><span>₹' + (i.price * i.qty) + '</span></li>';
+            return '<li><span>' + escapeHtml(i.qty) + 'x ' + escapeHtml(i.name) + '</span><span>₹' + escapeHtml(i.price * i.qty) + '</span></li>';
           }).join('')
         : '<li>No items</li>';
+    var safeStatus = escapeHtml(order.status);
 
     document.getElementById('order-modal-content').innerHTML =
         '<p style="font-size:13px;color:#565f89;margin-bottom:4px">Student</p>' +
-        '<p style="color:#c0caf5;margin-bottom:16px">' + order.student_email + '</p>' +
+        '<p style="color:#c0caf5;margin-bottom:16px">' + escapeHtml(order.student_email) + '</p>' +
         '<p style="font-size:13px;color:#565f89;margin-bottom:4px">Reg No</p>' +
-        '<p style="color:#c0caf5;margin-bottom:16px">' + (order.student_reg_num || '—') + '</p>' +
+        '<p style="color:#c0caf5;margin-bottom:16px">' + escapeHtml(order.student_reg_num || '—') + '</p>' +
         '<p style="font-size:13px;color:#565f89;margin-bottom:8px">Items Ordered</p>' +
         '<ul class="order-items-list">' + itemsList + '</ul>' +
         '<div style="display:flex;justify-content:space-between;margin-top:16px;padding-top:12px;border-top:1px solid #292e42">' +
             '<strong style="color:#c0caf5">Total</strong>' +
-            '<strong style="color:#ff5722;font-size:16px">' + order.total + '</strong>' +
+            '<strong style="color:#ff5722;font-size:16px">' + escapeHtml(order.total) + '</strong>' +
         '</div>' +
         '<div style="margin-top:16px;text-align:center">' +
-            '<span class="status-badge status-' + order.status + '" style="font-size:14px;padding:6px 16px">' + order.status + '</span>' +
+            '<span class="status-badge status-' + safeStatus + '" style="font-size:14px;padding:6px 16px">' + safeStatus + '</span>' +
         '</div>';
 
     document.getElementById('order-modal').classList.add('open');
@@ -525,7 +596,7 @@ document.getElementById('close-order-modal').addEventListener('click', function(
 async function updateOrderStatus(orderId, newStatus, event) {
     if (event) event.stopPropagation();
     try {
-        var res = await fetch(SERVER + '/api/orders/' + orderId + '/status', {
+        var res = await adminFetch(SERVER + '/api/orders/' + orderId + '/status', {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ status: newStatus })
@@ -554,7 +625,7 @@ async function loadTokens() {
     document.getElementById('tokens-table-body').innerHTML =
         '<tr class="loading-row"><td colspan="7"><i class="fas fa-spinner fa-spin"></i> Loading...</td></tr>';
     try {
-        var res = await fetch(SERVER + '/api/admin/tokens');
+        var res = await adminFetch(SERVER + '/api/admin/tokens');
         allTokens = await res.json();
         renderTokensTable(allTokens);
     } catch (err) {
@@ -601,28 +672,35 @@ function renderTokensTable(tokens) {
             ? new Date(order.created_at).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })
             : '—';
         var tokenDisplay = order.token_number
-            ? '<span class="token-badge">' + order.token_number + '</span>'
+            ? '<span class="token-badge">' + escapeHtml(order.token_number) + '</span>'
             : '<span style="color:#565f89">—</span>';
+        var safeOrderId = escapeHtml(order.id);
         var actionBtn = order.status === 'Paid'
-            ? '<button class="btn-collected" onclick="markCollected(\'' + order.id + '\', event)"><i class="fas fa-check-double"></i> Mark Collected</button>'
+            ? '<button class="btn-collected" data-action="collect" data-order-id="' + safeOrderId + '"><i class="fas fa-check-double"></i> Mark Collected</button>'
             : '<span class="status-badge status-Collected">✔ Collected</span>';
 
         return '<tr>' +
             '<td>' + tokenDisplay + '</td>' +
-            '<td>' + (order.student_email || '—') + '</td>' +
-            '<td>' + (order.student_reg_num || '—') + '</td>' +
-            '<td title="' + itemSummary + '">' + shortSummary + '</td>' +
-            '<td><strong style="color:#c0caf5">' + (order.total || '—') + '</strong></td>' +
-            '<td>' + time + '</td>' +
+            '<td>' + escapeHtml(order.student_email || '—') + '</td>' +
+            '<td>' + escapeHtml(order.student_reg_num || '—') + '</td>' +
+            '<td title="' + escapeHtml(itemSummary) + '">' + escapeHtml(shortSummary) + '</td>' +
+            '<td><strong style="color:#c0caf5">' + escapeHtml(order.total || '—') + '</strong></td>' +
+            '<td>' + escapeHtml(time) + '</td>' +
             '<td>' + actionBtn + '</td>' +
         '</tr>';
     }).join('');
 }
 
+document.getElementById('tokens-table-body').addEventListener('click', function(e) {
+    var btn = e.target.closest('button[data-action="collect"]');
+    if (!btn) return;
+    markCollected(btn.getAttribute('data-order-id'), e);
+});
+
 async function markCollected(orderId, event) {
     if (event) event.stopPropagation();
     try {
-        var res = await fetch(SERVER + '/api/orders/' + orderId + '/collected', { method: 'PATCH' });
+        var res = await adminFetch(SERVER + '/api/orders/' + orderId + '/collected', { method: 'PATCH' });
         var data = await res.json();
         if (res.ok) {
             showToast('✅ Token marked as Collected!', 'success');
