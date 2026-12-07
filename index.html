@@ -24,14 +24,16 @@
             <!-- ── LOGIN FORM ── -->
             <form id="login-form" class="auth-form active-form" novalidate>
                 <h2>Student Login</h2>
-                <div id="login-alert" class="alert-box"></div>
+                <div id="login-alert" class="alert-box" role="alert" aria-live="polite"></div>
                 <div class="input-group">
-                    <i class="fas fa-envelope"></i>
-                    <input type="email" id="login-email" placeholder="Enter Gmail Address">
+                    <label class="sr-only" for="login-email">Gmail Address</label>
+                    <i class="fas fa-envelope" aria-hidden="true"></i>
+                    <input type="email" id="login-email" placeholder="Enter Gmail Address" autocomplete="email">
                 </div>
                 <div class="input-group">
-                    <i class="fas fa-lock"></i>
-                    <input type="password" id="login-password" placeholder="Enter Password">
+                    <label class="sr-only" for="login-password">Password</label>
+                    <i class="fas fa-lock" aria-hidden="true"></i>
+                    <input type="password" id="login-password" placeholder="Enter Password" autocomplete="current-password">
                 </div>
                 <div class="forgot-row">
                     <a href="#" id="show-forgot">Forgot Password?</a>
@@ -49,22 +51,26 @@
             <!-- ── SIGNUP FORM ── -->
             <form id="signup-form" class="auth-form" novalidate>
                 <h2>Student Registration</h2>
-                <div id="signup-alert" class="alert-box"></div>
+                <div id="signup-alert" class="alert-box" role="alert" aria-live="polite"></div>
                 <div class="input-group">
-                    <i class="fas fa-user"></i>
-                    <input type="text" id="signup-name" placeholder="Full Name">
+                    <label class="sr-only" for="signup-name">Full Name</label>
+                    <i class="fas fa-user" aria-hidden="true"></i>
+                    <input type="text" id="signup-name" placeholder="Full Name" autocomplete="name">
                 </div>
                 <div class="input-group">
-                    <i class="fas fa-envelope"></i>
-                    <input type="email" id="signup-email" placeholder="Enter Gmail Address">
+                    <label class="sr-only" for="signup-email">Gmail Address</label>
+                    <i class="fas fa-envelope" aria-hidden="true"></i>
+                    <input type="email" id="signup-email" placeholder="Enter Gmail Address" autocomplete="email">
                 </div>
                 <div class="input-group">
-                    <i class="fas fa-lock"></i>
-                    <input type="password" id="signup-password" placeholder="Create Password">
+                    <label class="sr-only" for="signup-password">Create Password</label>
+                    <i class="fas fa-lock" aria-hidden="true"></i>
+                    <input type="password" id="signup-password" placeholder="Create Password" autocomplete="new-password">
                 </div>
                 <div class="input-group">
-                    <i class="fas fa-lock"></i>
-                    <input type="password" id="signup-confirm-password" placeholder="Confirm Password">
+                    <label class="sr-only" for="signup-confirm-password">Confirm Password</label>
+                    <i class="fas fa-lock" aria-hidden="true"></i>
+                    <input type="password" id="signup-confirm-password" placeholder="Confirm Password" autocomplete="new-password">
                 </div>
                 <button type="submit" class="btn-submit">Register</button>
                 <div class="divider"><span>or</span></div>
@@ -79,11 +85,12 @@
             <!-- ── FORGOT PASSWORD FORM ── -->
             <form id="forgot-form" class="auth-form" novalidate>
                 <h2>Forgot Password</h2>
-                <div id="forgot-alert" class="alert-box"></div>
+                <div id="forgot-alert" class="alert-box" role="alert" aria-live="polite"></div>
                 <p class="form-subtitle">Enter your registered Gmail address. We'll send a 6-digit OTP to reset your password.</p>
                 <div class="input-group">
-                    <i class="fas fa-envelope"></i>
-                    <input type="email" id="forgot-email" placeholder="Enter your Gmail Address">
+                    <label class="sr-only" for="forgot-email">Registered Gmail Address</label>
+                    <i class="fas fa-envelope" aria-hidden="true"></i>
+                    <input type="email" id="forgot-email" placeholder="Enter your Gmail Address" autocomplete="email">
                 </div>
                 <button type="submit" class="btn-submit">Send OTP</button>
                 <p class="switch-text">
@@ -94,15 +101,15 @@
             <!-- ── OTP VERIFICATION FORM ── -->
             <form id="otp-form" class="auth-form" novalidate>
                 <h2>Enter OTP</h2>
-                <div id="otp-alert" class="alert-box"></div>
+                <div id="otp-alert" class="alert-box" role="alert" aria-live="polite"></div>
                 <p class="form-subtitle" id="otp-subtitle">A 6-digit OTP was sent to your email.</p>
-                <div class="otp-boxes" id="otp-boxes">
-                    <input type="text" maxlength="1" class="otp-input" inputmode="numeric">
-                    <input type="text" maxlength="1" class="otp-input" inputmode="numeric">
-                    <input type="text" maxlength="1" class="otp-input" inputmode="numeric">
-                    <input type="text" maxlength="1" class="otp-input" inputmode="numeric">
-                    <input type="text" maxlength="1" class="otp-input" inputmode="numeric">
-                    <input type="text" maxlength="1" class="otp-input" inputmode="numeric">
+                <div class="otp-boxes" id="otp-boxes" role="group" aria-label="6-digit OTP">
+                    <input type="text" maxlength="1" class="otp-input" inputmode="numeric" aria-label="OTP digit 1">
+                    <input type="text" maxlength="1" class="otp-input" inputmode="numeric" aria-label="OTP digit 2">
+                    <input type="text" maxlength="1" class="otp-input" inputmode="numeric" aria-label="OTP digit 3">
+                    <input type="text" maxlength="1" class="otp-input" inputmode="numeric" aria-label="OTP digit 4">
+                    <input type="text" maxlength="1" class="otp-input" inputmode="numeric" aria-label="OTP digit 5">
+                    <input type="text" maxlength="1" class="otp-input" inputmode="numeric" aria-label="OTP digit 6">
                 </div>
                 <button type="submit" class="btn-submit">Verify OTP</button>
                 <p class="switch-text">
@@ -114,15 +121,17 @@
             <!-- ── RESET PASSWORD FORM ── -->
             <form id="reset-form" class="auth-form" novalidate>
                 <h2>Reset Password</h2>
-                <div id="reset-alert" class="alert-box"></div>
+                <div id="reset-alert" class="alert-box" role="alert" aria-live="polite"></div>
                 <p class="form-subtitle">Create a new strong password for your account.</p>
                 <div class="input-group">
-                    <i class="fas fa-lock"></i>
-                    <input type="password" id="reset-password" placeholder="New Password">
+                    <label class="sr-only" for="reset-password">New Password</label>
+                    <i class="fas fa-lock" aria-hidden="true"></i>
+                    <input type="password" id="reset-password" placeholder="New Password" autocomplete="new-password">
                 </div>
                 <div class="input-group">
-                    <i class="fas fa-lock"></i>
-                    <input type="password" id="reset-confirm-password" placeholder="Confirm New Password">
+                    <label class="sr-only" for="reset-confirm-password">Confirm New Password</label>
+                    <i class="fas fa-lock" aria-hidden="true"></i>
+                    <input type="password" id="reset-confirm-password" placeholder="Confirm New Password" autocomplete="new-password">
                 </div>
                 <button type="submit" class="btn-submit">Reset Password</button>
                 <p class="switch-text">
@@ -132,9 +141,10 @@
 
             <!-- ── REGISTRATION NUMBER FORM ── -->
             <form id="reg-number-form" class="auth-form" novalidate>
-                <div id="reg-alert" class="alert-box"></div>
+                <div id="reg-alert" class="alert-box" role="alert" aria-live="polite"></div>
                 <h2 class="reg-title">Enter Your Student Roll Number</h2>
                 <div class="input-group reg-input-group">
+                    <label class="sr-only" for="student-reg-num">Student Roll Number</label>
                     <input type="text" id="student-reg-num" placeholder="e.g., 2023CS1234" maxlength="10">
                 </div>
                 <button type="submit" class="btn-submit btn-blue">SUBMIT</button>

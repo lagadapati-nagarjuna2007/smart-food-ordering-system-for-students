@@ -42,7 +42,8 @@
 
         <section class="controls-section">
             <div class="search-bar">
-                <i class="fas fa-search"></i>
+                <label class="sr-only" for="search-input">Search menu items</label>
+                <i class="fas fa-search" aria-hidden="true"></i>
                 <input type="text" id="search-input" placeholder="Search for idli, rice, dosa...">
             </div>
             <div class="filters">
@@ -65,34 +66,35 @@
     </main>
 
     <!-- AI FLOATING BUTTON -->
-    <button id="ai-toggle-btn" class="ai-toggle-btn">
-        <i class="fas fa-robot"></i>
+    <button id="ai-toggle-btn" class="ai-toggle-btn" aria-label="Open Canteen AI assistant">
+        <i class="fas fa-robot" aria-hidden="true"></i>
     </button>
 
     <!-- AI SIDEBAR -->
-    <div class="ai-sidebar" id="ai-sidebar">
+    <div class="ai-sidebar" id="ai-sidebar" role="region" aria-label="Canteen AI Assistant">
         <div class="ai-header">
-            <h3><i class="fas fa-robot"></i> Canteen AI</h3>
-            <button id="close-ai-btn"><i class="fas fa-times"></i></button>
+            <h3><i class="fas fa-robot" aria-hidden="true"></i> Canteen AI</h3>
+            <button id="close-ai-btn" aria-label="Close Canteen AI assistant"><i class="fas fa-times" aria-hidden="true"></i></button>
         </div>
-        <div class="chat-window" id="chat-window">
+        <div class="chat-window" id="chat-window" aria-live="polite">
             <div class="message bot-message">
-                Hey! I'm <strong>CanteenBot</strong>, powered by Claude AI.<br><br>
+                Hey! I'm <strong>CanteenBot</strong>, powered by Groq AI (LLaMA 3.3).<br><br>
                 Ask me anything about the menu, prices, combos, or how to order!
             </div>
         </div>
         <div class="chat-input-area">
+            <label class="sr-only" for="ai-user-input">Ask CanteenBot</label>
             <input type="text" id="ai-user-input" placeholder="Ask AI..." autocomplete="off">
-            <button id="ai-send-btn"><i class="fas fa-paper-plane"></i></button>
+            <button id="ai-send-btn" aria-label="Send message"><i class="fas fa-paper-plane" aria-hidden="true"></i></button>
         </div>
     </div>
 
     <!-- CART MODAL -->
-    <div class="cart-modal-overlay" id="cart-modal-overlay">
+    <div class="cart-modal-overlay" id="cart-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="cart-modal-title">
         <div class="cart-modal">
             <div class="cart-header">
-                <h2><i class="fas fa-shopping-cart"></i> Your Order</h2>
-                <button class="close-cart" id="close-cart-btn"><i class="fas fa-times"></i></button>
+                <h2 id="cart-modal-title"><i class="fas fa-shopping-cart" aria-hidden="true"></i> Your Order</h2>
+                <button class="close-cart" id="close-cart-btn" aria-label="Close order cart"><i class="fas fa-times" aria-hidden="true"></i></button>
             </div>
             <div class="cart-items-container" id="cart-items-container"></div>
             <div class="cart-total-section">
@@ -106,34 +108,34 @@
     </div>
 
     <!-- PAYMENT MODAL -->
-    <div class="payment-modal-overlay" id="payment-modal-overlay">
+    <div class="payment-modal-overlay" id="payment-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="payment-modal-title">
         <div class="payment-modal">
-            <h2 class="payment-title">Payment Options</h2>
+            <h2 class="payment-title" id="payment-modal-title">Payment Options (Demo)</h2>
             <div class="payment-tabs">
-                <button class="pay-tab active" data-target="card-view"><i class="fas fa-credit-card" style="color:#f39c12"></i> Card</button>
+                <button class="pay-tab active" data-target="card-view"><i class="fas fa-credit-card" style="color:#f39c12" aria-hidden="true"></i> Card</button>
                 <button class="pay-tab" data-target="upi-view">UPI</button>
-                <button class="pay-tab" data-target="paypal-view"><i class="fab fa-paypal" style="color:#003087"></i> PayPal</button>
+                <button class="pay-tab" data-target="paypal-view"><i class="fab fa-paypal" style="color:#003087" aria-hidden="true"></i> PayPal</button>
             </div>
-            <div class="cod-section"><i class="fas fa-money-bill-wave" style="color:#2ecc71"></i> Cash on Delivery</div>
+            <div class="cod-section"><i class="fas fa-money-bill-wave" style="color:#2ecc71" aria-hidden="true"></i> Cash on Delivery</div>
             <div class="payment-body">
                 <div id="card-view" class="pay-view active">
-                    <label>Card Number</label>
+                    <label for="card-number">Card Number</label>
                     <div class="input-with-icon">
-                        <input type="text" placeholder="1234 5678 9012 3456">
-                        <i class="fab fa-cc-visa" style="color:#1a1f36;font-size:24px"></i>
+                        <input id="card-number" type="text" placeholder="1234 5678 9012 3456">
+                        <i class="fab fa-cc-visa" style="color:#1a1f36;font-size:24px" aria-hidden="true"></i>
                     </div>
-                    <label>Card Holder Name</label>
-                    <input type="text" placeholder="Your Name">
+                    <label for="card-holder">Card Holder Name</label>
+                    <input id="card-holder" type="text" placeholder="Your Name">
                     <div class="card-details-row">
-                        <div class="half-input"><label>Expiry Date</label><input type="text" placeholder="MM/YY"></div>
-                        <div class="half-input"><label>CVV</label><input type="password" placeholder="123" maxlength="3"></div>
+                        <div class="half-input"><label for="card-expiry">Expiry Date</label><input id="card-expiry" type="text" placeholder="MM/YY"></div>
+                        <div class="half-input"><label for="card-cvv">CVV</label><input id="card-cvv" type="password" placeholder="123" maxlength="3"></div>
                     </div>
                 </div>
                 <div id="upi-view" class="pay-view">
-                    <label>UPI ID</label>
+                    <label for="upi-id">UPI ID</label>
                     <div class="upi-input-group">
-                        <input type="text" placeholder="example@bank">
-                        <button class="verify-btn">Verify</button>
+                        <input id="upi-id" type="text" placeholder="example@bank">
+                        <button class="verify-btn" type="button">Verify</button>
                     </div>
                 </div>
                 <div id="paypal-view" class="pay-view">
@@ -175,6 +177,7 @@
         </div>
     </div>
     <!-- SCRIPT AT BOTTOM SO ALL HTML ELEMENTS EXIST WHEN IT RUNS -->
+    <script src="a11y-helpers.js"></script>
     <script src="menu-script.js"></script>
 </body>
 </html>

@@ -1,8 +1,17 @@
 document.addEventListener('DOMContentLoaded', function() {
 
+    function safeJsonParse(raw, fallback) {
+        try {
+            var parsed = JSON.parse(raw);
+            return parsed !== null && parsed !== undefined ? parsed : fallback;
+        } catch (e) {
+            return fallback;
+        }
+    }
+
     // Global variables
     var menuItems = []; 
-    var cart = JSON.parse(localStorage.getItem('canteenCart')) || {};
+    var cart = safeJsonParse(localStorage.getItem('canteenCart'), {});
 
     // Get DOM Elements
     var menuGrid = document.getElementById('menu-grid');
@@ -73,13 +82,24 @@ document.addEventListener('DOMContentLoaded', function() {
         window.location.href = 'index.html';
         return;
     }
+    // Modal Controllers (focus trap, Escape close, focus restore)
+    var a11y = window.CanteenA11y || null;
+    var cartModalCtrl = a11y ? a11y.createModalController({ overlay: cartModal, closeOnEscape: true, closeOnBackdrop: true }) : null;
+    var paymentModalCtrl = a11y ? a11y.createModalController({ overlay: paymentModal, closeOnEscape: false, closeOnBackdrop: false }) : null;
+    var logoutModalCtrl = a11y ? a11y.createModalController({ overlay: logoutModal, closeOnEscape: true, closeOnBackdrop: true }) : null;
+    var contactModalCtrl = a11y ? a11y.createModalController({ overlay: contactModal, closeOnEscape: true, closeOnBackdrop: true }) : null;
+
     // ==========================================
     // 1. FETCH LIVE MENU FROM DATABASE
     // ==========================================
     async function loadLiveMenu() {
         try {
             const response = await fetch(SERVER + '/api/menu');
-            menuItems = await response.json();
+            const data = await response.json();
+            if (!response.ok || !Array.isArray(data)) {
+                throw new Error('Invalid menu response');
+            }
+            menuItems = data;
             renderMenu(menuItems);
             updateCartUI();
         } catch (error) {
@@ -99,18 +119,17 @@ document.addEventListener('DOMContentLoaded', function() {
             return;
         }
         
-        items.forEach(function(item) {
-            var popularTag = item.popular ? '<span class="tag popular"><i class="fas fa-star"></i> Popular</span>' : '<span></span>';
-            var vegTag = item.veg ? '<span class="diet-tag veg"><i class="fas fa-leaf"></i> Veg</span>' : '<span class="diet-tag non-veg"><i class="fas fa-bone"></i> Non-Veg</span>';
-            var stockTag = item.inStock ? '' : '<span class="tag" style="background:red; color:white; font-weight:bold"><i class="fas fa-ban"></i> Sold Out</span>';
+        var cards = items.map(function(item) {
+            var popularTag = item.popular ? '<span class="tag popular"><i class="fas fa-star" aria-hidden="true"></i> Popular</span>' : '<span></span>';
+            var vegTag = item.veg ? '<span class="diet-tag veg"><i class="fas fa-leaf" aria-hidden="true"></i> Veg</span>' : '<span class="diet-tag non-veg"><i class="fas fa-bone" aria-hidden="true"></i> Non-Veg</span>';
+            var stockTag = item.inStock ? '' : '<span class="tag" style="background:red; color:white; font-weight:bold"><i class="fas fa-ban" aria-hidden="true"></i> Sold Out</span>';
             var opacityStyle = item.inStock ? '' : 'opacity: 0.5; filter: grayscale(80%); pointer-events: none;';
             var safeId = Number(item.id);
             var buttonHTML = item.inStock 
                 ? '<button class="btn-add" data-id="' + safeId + '">+ Add</button>'
                 : '<button style="background:grey; color:white; border:none; padding:6px 12px; border-radius:15px;" disabled>Unavailable</button>';
 
-            menuGrid.innerHTML +=
-                '<div class="menu-card" style="' + opacityStyle + '">' +
+            return '<div class="menu-card" style="' + opacityStyle + '">' +
                   '<div class="card-header">' + popularTag + vegTag + stockTag + '</div>' +
                   '<div class="card-icon">' + escapeHtml(item.icon) + '</div>' +
                   '<h3 class="card-title">' + escapeHtml(item.name) + '</h3>' +
@@ -118,12 +137,13 @@ document.addEventListener('DOMContentLoaded', function() {
                   '<div class="card-bottom">' +
                     '<div class="price-time">' +
                       '<span class="price">&#8377;' + escapeHtml(item.price) + '</span>' +
-                      '<span class="time"><i class="fas fa-clock"></i> ' + escapeHtml(item.time) + ' min</span>' +
+                      '<span class="time"><i class="fas fa-clock" aria-hidden="true"></i> ' + escapeHtml(item.time) + ' min</span>' +
                     '</div>' +
                     buttonHTML +
                   '</div>' +
                 '</div>';
         });
+        menuGrid.innerHTML = cards.join('');
 
         document.querySelectorAll('.btn-add').forEach(function(button) {
             button.addEventListener('click', function(e) {
@@ -150,8 +170,8 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     function renderCartItems() {
-        cartItemsContainer.innerHTML = '';
         var total = 0;
+        var rows = [];
         Object.keys(cart).forEach(function(id) {
             var itemId = parseInt(id);
             var item = menuItems.find(i => i.id === itemId);
@@ -164,7 +184,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
             if (item && quantity > 0) {
                 total += item.price * quantity;
-                cartItemsContainer.innerHTML +=
+                rows.push(
                     '<div class="cart-item-row" data-id="' + itemId + '">' +
                       '<div class="item-info">' +
                         '<div class="item-icon">' + escapeHtml(item.icon) + '</div>' +
@@ -174,13 +194,15 @@ document.addEventListener('DOMContentLoaded', function() {
                         '</div>' +
                       '</div>' +
                       '<div class="quantity-controls">' +
-                        '<button class="qty-btn dec-qty"><i class="fas fa-minus"></i></button>' +
+                        '<button class="qty-btn dec-qty" aria-label="Decrease quantity of ' + escapeHtml(item.name) + '"><i class="fas fa-minus" aria-hidden="true"></i></button>' +
                         '<span class="qty-num">' + Number(quantity) + '</span>' +
-                        '<button class="qty-btn inc-qty"><i class="fas fa-plus"></i></button>' +
+                        '<button class="qty-btn inc-qty" aria-label="Increase quantity of ' + escapeHtml(item.name) + '"><i class="fas fa-plus" aria-hidden="true"></i></button>' +
                       '</div>' +
-                    '</div>';
+                    '</div>'
+                );
             }
         });
+        cartItemsContainer.innerHTML = rows.join('');
         cartTotalPrice.innerHTML = '&#8377;' + total;
         cartTotalPrice.dataset.total = total;
         
@@ -205,8 +227,14 @@ document.addEventListener('DOMContentLoaded', function() {
         updateCartUI();
     }
 
-    cartBtn.addEventListener('click', () => cartModal.classList.add('open'));
-    closeCartBtn.addEventListener('click', () => cartModal.classList.remove('open'));
+    cartBtn.addEventListener('click', () => {
+        if (cartModalCtrl) cartModalCtrl.open(cartBtn);
+        else cartModal.classList.add('open');
+    });
+    closeCartBtn.addEventListener('click', () => {
+        if (cartModalCtrl) cartModalCtrl.close();
+        else cartModal.classList.remove('open');
+    });
 
     // ==========================================
     // 4. CHECKOUT & PAYMENT
@@ -224,13 +252,14 @@ document.addEventListener('DOMContentLoaded', function() {
         if (Object.keys(cart).length === 0) { alert('Your cart is empty!'); return; }
         var currentTotal = cartTotalPrice.dataset.total || '0';
         var currentTotalDisplay = '\u20B9' + currentTotal;
-        var studentRegNum = JSON.parse(localStorage.getItem('studentRegNum')) || 'Unknown ID';
+        var studentRegNum = safeJsonParse(localStorage.getItem('studentRegNum'), 'Unknown ID') || 'Unknown ID';
         var orderItems = Object.keys(cart).map(id => {
             var item = menuItems.find(i => i.id === parseInt(id));
             return item ? { id: item.id, name: item.name, qty: cart[id] } : null;
         }).filter(Boolean);
         
-        cartModal.classList.remove('open');
+        if (cartModalCtrl) cartModalCtrl.close();
+        else cartModal.classList.remove('open');
         alert('Sending order... Please wait while the owner reviews it.');
         placeOrderBtn.disabled = true;
         
@@ -246,14 +275,24 @@ document.addEventListener('DOMContentLoaded', function() {
                 var serverTotalDisplay = data.total || currentTotalDisplay;
                 finalPayBtn.dataset.orderId = orderId;
                 
+                var pollAttempts = 0;
+                var maxPollAttempts = 200; // Stop polling after 10 minutes
                 var checkInterval = setInterval(async function() {
+                    pollAttempts++;
+                    if (pollAttempts > maxPollAttempts) {
+                        clearInterval(checkInterval);
+                        alert('Order approval timed out. Please check with the canteen counter or try again.');
+                        placeOrderBtn.disabled = false;
+                        return;
+                    }
                     try {
                         var statusRes = await authFetch(SERVER + '/api/orders/' + orderId + '/status');
                         var statusData = await statusRes.json();
                         if (statusData.status === 'Approved') {
                             clearInterval(checkInterval);
                             alert('SUCCESS! Owner approved your order. Proceeding to simulated demo payment.');
-                            paymentModal.classList.add('open');
+                            if (paymentModalCtrl) paymentModalCtrl.open();
+                            else paymentModal.classList.add('open');
                             finalPayBtn.textContent = 'Simulate Pay ' + serverTotalDisplay;
                             placeOrderBtn.disabled = false;
                         } else if (statusData.status === 'Rejected') {
@@ -266,6 +305,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         placeOrderBtn.disabled = false;
                     }
                 }, 3000);
+                window.addEventListener('beforeunload', function() { clearInterval(checkInterval); }, { once: true });
             } else {
                 alert(data.message || 'Error placing order.');
                 placeOrderBtn.disabled = false;
@@ -310,14 +350,18 @@ document.addEventListener('DOMContentLoaded', function() {
         }
 
         setTimeout(function() {
-            paymentModal.classList.remove('open');
+            if (paymentModalCtrl) paymentModalCtrl.close();
+            else paymentModal.classList.remove('open');
 
             // Show a styled token popup (clearly labelled as simulated demo payment)
             var overlay = document.createElement('div');
+            overlay.setAttribute('role', 'dialog');
+            overlay.setAttribute('aria-modal', 'true');
+            overlay.setAttribute('aria-label', 'Order token confirmation');
             overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.75);z-index:9999;display:flex;align-items:center;justify-content:center';
             overlay.innerHTML =
                 '<div style="background:#fff;border-radius:20px;padding:40px 36px;max-width:360px;width:90%;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,0.4)">' +
-                    '<div style="font-size:52px;margin-bottom:12px">🎉</div>' +
+                    '<div style="font-size:52px;margin-bottom:12px" aria-hidden="true">🎉</div>' +
                     '<h2 style="color:#333;margin:0 0 6px;font-size:22px">Demo Payment Confirmed!</h2>' +
                     '<p style="color:#d97706;font-size:12px;font-weight:600;margin-bottom:8px">Simulated Payment Mode (No real charge)</p>' +
                     '<p style="color:#888;font-size:14px;margin-bottom:24px">Check your email for your token & order details.</p>' +
@@ -329,9 +373,19 @@ document.addEventListener('DOMContentLoaded', function() {
                     '<button id="token-ok-btn" style="background:#ff5722;color:white;border:none;padding:12px 32px;border-radius:10px;font-size:15px;font-weight:700;cursor:pointer">Got it!</button>' +
                 '</div>';
             document.body.appendChild(overlay);
-            document.getElementById('token-ok-btn').addEventListener('click', function() {
-                document.body.removeChild(overlay);
-            });
+            var tokenOkBtn = document.getElementById('token-ok-btn');
+            function closeTokenPopup() {
+                document.removeEventListener('keydown', onTokenEsc);
+                if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+                if (cartBtn) cartBtn.focus();
+            }
+            function onTokenEsc(e) {
+                if (e.key === 'Escape') closeTokenPopup();
+                else if (e.key === 'Tab') { e.preventDefault(); tokenOkBtn.focus(); }
+            }
+            document.addEventListener('keydown', onTokenEsc);
+            tokenOkBtn.addEventListener('click', closeTokenPopup);
+            tokenOkBtn.focus();
 
             cart = {};
             updateCartUI();
@@ -368,24 +422,29 @@ document.addEventListener('DOMContentLoaded', function() {
     // ==========================================
     if(logoutBtn) {
         logoutBtn.addEventListener('click', function() {
-            var savedUser = JSON.parse(localStorage.getItem('canteenUser'));
+            var savedUser = safeJsonParse(localStorage.getItem('canteenUser'), null);
             logoutEmailDisplay.textContent = (savedUser && savedUser.email) ? savedUser.email : 'your account';
-            logoutModal.classList.add('open');
+            if (logoutModalCtrl) logoutModalCtrl.open(logoutBtn);
+            else logoutModal.classList.add('open');
         });
     }
-    if(cancelLogoutBtn) cancelLogoutBtn.addEventListener('click', function() { logoutModal.classList.remove('open'); });
+    if(cancelLogoutBtn) cancelLogoutBtn.addEventListener('click', function() {
+        if (logoutModalCtrl) logoutModalCtrl.close();
+        else logoutModal.classList.remove('open');
+    });
     if(confirmLogoutBtn) confirmLogoutBtn.addEventListener('click', function() {
         clearStudentSession();
         window.location.href = 'index.html';
     });
 
-    if(contactBtn) contactBtn.addEventListener('click', function() { contactModal.classList.add('open'); });
-    if(closeContactBtn) closeContactBtn.addEventListener('click', function() { contactModal.classList.remove('open'); });
-    if(contactModal) {
-        contactModal.addEventListener('click', function(e) {
-            if (e.target === contactModal) contactModal.classList.remove('open');
-        });
-    }
+    if(contactBtn) contactBtn.addEventListener('click', function() {
+        if (contactModalCtrl) contactModalCtrl.open(contactBtn);
+        else contactModal.classList.add('open');
+    });
+    if(closeContactBtn) closeContactBtn.addEventListener('click', function() {
+        if (contactModalCtrl) contactModalCtrl.close();
+        else contactModal.classList.remove('open');
+    });
 
     // ==========================================
     // 7. AI CHAT — with Add Menu Item & Place Order actions
@@ -452,8 +511,20 @@ document.addEventListener('DOMContentLoaded', function() {
     var conversationHistory = [];
 
     if (aiToggleBtn && aiSidebar) {
-        aiToggleBtn.addEventListener('click', function() { aiSidebar.classList.add('open'); });
-        closeAiBtn.addEventListener('click', function() { aiSidebar.classList.remove('open'); });
+        aiToggleBtn.addEventListener('click', function() {
+            aiSidebar.classList.add('open');
+            if (aiInput) aiInput.focus();
+        });
+        closeAiBtn.addEventListener('click', function() {
+            aiSidebar.classList.remove('open');
+            aiToggleBtn.focus();
+        });
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'Escape' && aiSidebar.classList.contains('open')) {
+                aiSidebar.classList.remove('open');
+                aiToggleBtn.focus();
+            }
+        });
 
         function formatMessage(text) {
             return escapeHtml(text).replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>');

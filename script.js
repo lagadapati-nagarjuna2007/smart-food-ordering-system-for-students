@@ -26,11 +26,21 @@ document.addEventListener('DOMContentLoaded', () => {
     let forgotEmail = '';
 
     // ── HELPERS ──
-    function showAlert(el, msg, type) { el.textContent = msg; el.className = 'alert-box alert-' + type; }
+    function showAlert(el, msg, type) {
+        el.textContent = msg;
+        el.className = 'alert-box alert-' + type;
+        if (type === 'error') {
+            const activeForm = document.querySelector('.auth-form.active-form');
+            const firstErr = activeForm ? activeForm.querySelector('.input-error') : null;
+            if (firstErr) firstErr.focus();
+        }
+    }
     function hideAlert(el) { el.className = 'alert-box'; }
     function showForm(form) {
         [loginForm, signupForm, forgotForm, otpForm, resetForm, regForm].forEach(f => f.classList.remove('active-form'));
         form.classList.add('active-form');
+        const firstInput = form.querySelector('input:not([disabled])');
+        if (firstInput) firstInput.focus();
     }
 
     // Gmail-only validator

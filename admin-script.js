@@ -56,6 +56,12 @@ var iconAutoState = {
     lastAppliedIcon: null
 };
 
+// Modal controllers (focus trap, Escape close, focus restore)
+var a11y = window.CanteenA11y || null;
+var itemModalCtrl = a11y ? a11y.createModalController({ overlay: document.getElementById('item-modal'), closeOnEscape: true, closeOnBackdrop: true }) : null;
+var orderModalCtrl = a11y ? a11y.createModalController({ overlay: document.getElementById('order-modal'), closeOnEscape: true, closeOnBackdrop: true }) : null;
+var deleteModalCtrl = a11y ? a11y.createModalController({ overlay: document.getElementById('delete-modal'), closeOnEscape: true, closeOnBackdrop: true }) : null;
+
 function guessIconFromName(name) {
     var text = (name || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
     if (!text) return '🍽️';
@@ -136,7 +142,11 @@ async function handleLogin() {
     var err  = document.getElementById('login-error');
     var btn  = document.getElementById('admin-login-btn');
 
-    if (!user || !pass) { err.style.display = 'block'; return; }
+    if (!user || !pass) {
+        err.style.display = 'block';
+        document.getElementById(!user ? 'admin-user' : 'admin-pass').focus();
+        return;
+    }
 
     btn.textContent = 'Logging in...';
     btn.disabled = true;
@@ -204,8 +214,9 @@ function switchTab(tab) {
 // 3. INIT
 // ============================================================
 function initAdmin() {
-    loadDashboard();
-    loadMenuItems();
+    loadDashboard().then(function() {
+        renderMenuTable(allMenuItems);
+    });
 }
 
 // ============================================================
@@ -216,12 +227,14 @@ async function loadDashboard() {
         // Load menu count
         var menuRes = await fetch(SERVER + '/api/menu');
         var menuData = await menuRes.json();
+        if (!menuRes.ok || !Array.isArray(menuData)) throw new Error('Failed to fetch menu');
         allMenuItems = menuData;
         document.getElementById('stat-menu-count').textContent = menuData.length;
 
         // Load orders
         var ordersRes = await adminFetch(SERVER + '/api/admin/orders');
         var ordersData = await ordersRes.json();
+        if (!ordersRes.ok || !Array.isArray(ordersData)) throw new Error('Failed to fetch orders');
         allOrders = ordersData;
 
         document.getElementById('stat-total-orders').textContent   = ordersData.length;
@@ -253,7 +266,9 @@ async function loadMenuItems() {
         '<tr class="loading-row"><td colspan="8"><i class="fas fa-spinner fa-spin"></i> Loading...</td></tr>';
     try {
         var res  = await fetch(SERVER + '/api/menu');
-        allMenuItems = await res.json();
+        var data = await res.json();
+        if (!res.ok || !Array.isArray(data)) throw new Error('Failed to load menu');
+        allMenuItems = data;
         renderMenuTable(allMenuItems);
     } catch (err) {
         document.getElementById('menu-table-body').innerHTML =
@@ -286,8 +301,8 @@ function renderMenuTable(items) {
             '</td>' +
             '<td>' +
                 '<div class="actions-cell">' +
-                    '<button class="btn-edit" data-action="edit" data-id="' + safeId + '"><i class="fas fa-pen"></i> Edit</button>' +
-                    '<button class="btn-danger" data-action="delete" data-id="' + safeId + '"><i class="fas fa-trash"></i></button>' +
+                    '<button class="btn-edit" data-action="edit" data-id="' + safeId + '" aria-label="Edit ' + escapeHtml(item.name) + '"><i class="fas fa-pen" aria-hidden="true"></i> Edit</button>' +
+                    '<button class="btn-danger" data-action="delete" data-id="' + safeId + '" aria-label="Delete ' + escapeHtml(item.name) + '"><i class="fas fa-trash" aria-hidden="true"></i></button>' +
                 '</div>' +
             '</td>' +
         '</tr>';
@@ -305,8 +320,8 @@ document.getElementById('menu-table-body').addEventListener('click', function(e)
     if (!btn) return;
     var itemId = Number(btn.getAttribute('data-id'));
     var action = btn.getAttribute('data-action');
-    if (action === 'edit') openEditModal(itemId);
-    if (action === 'delete') openDeleteModal(itemId);
+    if (action === 'edit') openEditModal(itemId, btn);
+    if (action === 'delete') openDeleteModal(itemId, btn);
 });
 
 // Toggle stock directly from table
@@ -328,15 +343,19 @@ document.getElementById('add-item-btn').addEventListener('click', function() {
     iconAutoState.lastAppliedIcon = null;
     document.getElementById('modal-title').textContent = 'Add New Item';
     document.getElementById('save-item-btn').innerHTML = '<i class="fas fa-plus"></i> Add Item';
-    document.getElementById('item-modal').classList.add('open');
+    if (itemModalCtrl) itemModalCtrl.open(this);
+    else document.getElementById('item-modal').classList.add('open');
 });
 
 document.getElementById('close-item-modal').addEventListener('click', closeItemModal);
 document.getElementById('cancel-item-btn').addEventListener('click', closeItemModal);
-function closeItemModal() { document.getElementById('item-modal').classList.remove('open'); }
+function closeItemModal() {
+    if (itemModalCtrl) itemModalCtrl.close();
+    else document.getElementById('item-modal').classList.remove('open');
+}
 
 // ── EDIT ITEM MODAL ──
-function openEditModal(itemId) {
+function openEditModal(itemId, triggerEl) {
     var item = allMenuItems.find(function(i) { return i.id === itemId; });
     if (!item) return;
     editingItemId = itemId;
@@ -352,7 +371,8 @@ function openEditModal(itemId) {
 
     document.getElementById('modal-title').textContent    = 'Edit Item';
     document.getElementById('save-item-btn').innerHTML    = '<i class="fas fa-save"></i> Save Changes';
-    document.getElementById('item-modal').classList.add('open');
+    if (itemModalCtrl) itemModalCtrl.open(triggerEl);
+    else document.getElementById('item-modal').classList.add('open');
 
     // Only treat existing icon as auto if it matches the current guess.
     var guessed = guessIconFromName(item.name);
@@ -400,7 +420,9 @@ document.getElementById('save-item-btn').addEventListener('click', async functio
     var popular  = document.getElementById('f-popular').value === 'true';
 
     if (!name || !price || !category) {
-        showToast('Name, price and category are required', 'error'); return;
+        showToast('Name, price and category are required', 'error');
+        document.getElementById(!name ? 'f-name' : (!price ? 'f-price' : 'f-category')).focus();
+        return;
     }
 
     var payload = { name, desc, price: Number(price), time: Number(time) || 5, veg, category, popular, icon: icon || guessIconFromName(name) || '🍽️' };
@@ -443,14 +465,16 @@ document.getElementById('save-item-btn').addEventListener('click', async functio
 });
 
 // ── DELETE ITEM ──
-function openDeleteModal(itemId) {
+function openDeleteModal(itemId, triggerEl) {
     var item = allMenuItems.find(function(i) { return i.id === itemId; });
     deletingItemId = itemId;
     document.getElementById('delete-item-name').textContent = item ? item.name : '';
-    document.getElementById('delete-modal').classList.add('open');
+    if (deleteModalCtrl) deleteModalCtrl.open(triggerEl);
+    else document.getElementById('delete-modal').classList.add('open');
 }
 document.getElementById('cancel-delete-btn').addEventListener('click', function() {
-    document.getElementById('delete-modal').classList.remove('open');
+    if (deleteModalCtrl) deleteModalCtrl.close();
+    else document.getElementById('delete-modal').classList.remove('open');
 });
 document.getElementById('confirm-delete-btn').addEventListener('click', async function() {
     if (!deletingItemId) return;
@@ -459,7 +483,8 @@ document.getElementById('confirm-delete-btn').addEventListener('click', async fu
         var data = await res.json();
         if (res.ok) {
             showToast('🗑️ Item deleted!', 'success');
-            document.getElementById('delete-modal').classList.remove('open');
+            if (deleteModalCtrl) deleteModalCtrl.close();
+            else document.getElementById('delete-modal').classList.remove('open');
             loadMenuItems();
             loadDashboard();
         } else {
@@ -478,7 +503,9 @@ async function loadOrders() {
         '<tr class="loading-row"><td colspan="7"><i class="fas fa-spinner fa-spin"></i> Loading...</td></tr>';
     try {
         var res = await adminFetch(SERVER + '/api/admin/orders');
-        allOrders = await res.json();
+        var data = await res.json();
+        if (!res.ok || !Array.isArray(data)) throw new Error('Failed to load orders');
+        allOrders = data;
         applyOrderFilter();
     } catch (err) {
         document.getElementById('orders-table-body').innerHTML =
@@ -522,7 +549,7 @@ function renderOrdersTable(orders, tbodyId, compact) {
             }
         }
 
-        var row = '<tr style="cursor:pointer" data-order-id="' + safeOrderId + '">' +
+        var row = '<tr style="cursor:pointer" tabindex="0" data-order-id="' + safeOrderId + '">' +
             '<td>' + escapeHtml(order.student_email || '—') + '</td>' +
             '<td>' + escapeHtml(order.student_reg_num || '—') + '</td>';
 
@@ -557,10 +584,18 @@ document.getElementById('orders-table-body').addEventListener('click', function(
     }
     if (e.target.closest('.orders-actions-cell')) return;
     var row = e.target.closest('tr[data-order-id]');
-    if (row) openOrderModal(row.getAttribute('data-order-id'));
+    if (row) openOrderModal(row.getAttribute('data-order-id'), row);
 });
 
-function openOrderModal(orderId) {
+document.getElementById('orders-table-body').addEventListener('keydown', function(e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    var row = e.target.closest('tr[data-order-id]');
+    if (!row || e.target.closest('button')) return;
+    e.preventDefault();
+    openOrderModal(row.getAttribute('data-order-id'), row);
+});
+
+function openOrderModal(orderId, triggerEl) {
     var order = allOrders.find(function(o) { return o.id === orderId; });
     if (!order) return;
     var itemsList = Array.isArray(order.items)
@@ -571,11 +606,11 @@ function openOrderModal(orderId) {
     var safeStatus = escapeHtml(order.status);
 
     document.getElementById('order-modal-content').innerHTML =
-        '<p style="font-size:13px;color:#565f89;margin-bottom:4px">Student</p>' +
+        '<p style="font-size:13px;color:#9aa5ce;margin-bottom:4px">Student</p>' +
         '<p style="color:#c0caf5;margin-bottom:16px">' + escapeHtml(order.student_email) + '</p>' +
-        '<p style="font-size:13px;color:#565f89;margin-bottom:4px">Reg No</p>' +
+        '<p style="font-size:13px;color:#9aa5ce;margin-bottom:4px">Reg No</p>' +
         '<p style="color:#c0caf5;margin-bottom:16px">' + escapeHtml(order.student_reg_num || '—') + '</p>' +
-        '<p style="font-size:13px;color:#565f89;margin-bottom:8px">Items Ordered</p>' +
+        '<p style="font-size:13px;color:#9aa5ce;margin-bottom:8px">Items Ordered</p>' +
         '<ul class="order-items-list">' + itemsList + '</ul>' +
         '<div style="display:flex;justify-content:space-between;margin-top:16px;padding-top:12px;border-top:1px solid #292e42">' +
             '<strong style="color:#c0caf5">Total</strong>' +
@@ -585,11 +620,13 @@ function openOrderModal(orderId) {
             '<span class="status-badge status-' + safeStatus + '" style="font-size:14px;padding:6px 16px">' + safeStatus + '</span>' +
         '</div>';
 
-    document.getElementById('order-modal').classList.add('open');
+    if (orderModalCtrl) orderModalCtrl.open(triggerEl);
+    else document.getElementById('order-modal').classList.add('open');
 }
 
 document.getElementById('close-order-modal').addEventListener('click', function() {
-    document.getElementById('order-modal').classList.remove('open');
+    if (orderModalCtrl) orderModalCtrl.close();
+    else document.getElementById('order-modal').classList.remove('open');
 });
 
 // ── ACCEPT / REJECT ORDER ──
@@ -626,7 +663,9 @@ async function loadTokens() {
         '<tr class="loading-row"><td colspan="7"><i class="fas fa-spinner fa-spin"></i> Loading...</td></tr>';
     try {
         var res = await adminFetch(SERVER + '/api/admin/tokens');
-        allTokens = await res.json();
+        var data = await res.json();
+        if (!res.ok || !Array.isArray(data)) throw new Error('Failed to load tokens');
+        allTokens = data;
         renderTokensTable(allTokens);
     } catch (err) {
         document.getElementById('tokens-table-body').innerHTML =

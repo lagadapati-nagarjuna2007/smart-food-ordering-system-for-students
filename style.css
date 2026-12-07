@@ -240,3 +240,13 @@ h2 {
     border-radius: 8px; margin-top: 10px;
 }
 .btn-blue:hover { background: #2563eb; box-shadow: 0 6px 15px rgba(59,130,246,0.4); }
+
+/* Accessibility helpers & focus indicators */
+.sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+a:focus-visible, button:focus-visible, input:focus-visible {
+    outline: 2px solid #2563eb;
+    outline-offset: 2px;
+}

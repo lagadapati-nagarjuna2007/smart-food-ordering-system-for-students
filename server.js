@@ -398,7 +398,18 @@ const MAX_LOGIN_ATTEMPTS = 3;
 const LOCKOUT_DURATION_MS = 3 * 60 * 1000; // 3 minutes
 const loginAttempts = {}; // { email: { count, lockedUntil } }
 
+function pruneExpiredAuthStores(now = Date.now()) {
+    for (const key of Object.keys(otpStore)) {
+        if (now > otpStore[key].expiresAt) delete otpStore[key];
+    }
+    for (const key of Object.keys(loginAttempts)) {
+        const rec = loginAttempts[key];
+        if (rec.lockedUntil && now >= rec.lockedUntil) delete loginAttempts[key];
+    }
+}
+
 app.post('/api/forgot-password', otpLimiter, async (req, res) => {
+    pruneExpiredAuthStores();
     const emailKey = String(req.body.email || '').trim().toLowerCase();
     if (!emailKey || !emailKey.endsWith('@gmail.com'))
         return res.status(400).json({ message: 'A valid Gmail address is required.' });
@@ -504,6 +515,7 @@ app.post('/api/signup', authLimiter, async (req, res) => {
 });
 
 app.post('/api/login', authLimiter, async (req, res) => {
+    pruneExpiredAuthStores();
     const emailKey = String(req.body.email || '').trim().toLowerCase();
     const password = String(req.body.password || '');
 
@@ -688,12 +700,12 @@ app.post('/api/orders/:id/payment-done', ...requireStudent, async (req, res) => 
     }
 
     let tokenNumber = '';
+    const { count: baseCount } = await supabase
+        .from('orders').select('*', { count: 'exact', head: true });
     let attempts = 0;
     while (!tokenNumber && attempts < 20) {
         attempts++;
-        const { count: totalCount } = await supabase
-            .from('orders').select('*', { count: 'exact', head: true });
-        const candidate = 'TKN-' + String((totalCount || 0) + attempts).padStart(4, '0');
+        const candidate = 'TKN-' + String((baseCount || 0) + attempts).padStart(4, '0');
         const { data: existing } = await supabase
             .from('orders').select('id').eq('token_number', candidate).maybeSingle();
         if (!existing) tokenNumber = candidate;

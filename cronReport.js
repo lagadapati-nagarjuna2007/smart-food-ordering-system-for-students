@@ -1,7 +1,9 @@
 const { createClient } = require('@supabase/supabase-js');
 require('dotenv').config();
 
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
+const supabase = (process.env.SUPABASE_URL && process.env.SUPABASE_KEY)
+    ? createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY)
+    : null;
 const ADMIN_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 
@@ -19,15 +21,21 @@ async function sendTelegramMessage(text) {
     if (!data.ok) throw new Error(`Telegram error: ${data.description}`);
 }
 
-async function buildMonthlyReport() {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = now.getMonth();
+function getPreviousMonthPeriod(referenceDate = new Date()) {
+    const refYear = referenceDate.getUTCFullYear();
+    const refMonth = referenceDate.getUTCMonth(); // 0-11
+    const month = refMonth === 0 ? 11 : refMonth - 1;
+    const year = refMonth === 0 ? refYear - 1 : refYear;
 
-    const startDate = new Date(year, month, 1).toISOString();
-    const endDate   = new Date(year, month + 1, 0, 23, 59, 59).toISOString();
+    const startDate = new Date(Date.UTC(year, month, 1, 0, 0, 0, 0)).toISOString();
+    const endDate   = new Date(Date.UTC(year, month + 1, 0, 23, 59, 59, 999)).toISOString();
+    return { year, month, monthName: MONTH_NAMES[month], startDate, endDate };
+}
 
-    const { data: orders, error } = await supabase
+async function buildMonthlyReport(referenceDate = new Date(), supabaseClient = supabase) {
+    const { year, monthName, startDate, endDate } = getPreviousMonthPeriod(referenceDate);
+
+    const { data: orders, error } = await supabaseClient
         .from('orders')
         .select('id, total, items, status, created_at')
         .in('status', ['Paid', 'Collected'])
@@ -40,7 +48,7 @@ async function buildMonthlyReport() {
     }
 
     if (!orders || orders.length === 0) {
-        return `📊 *Monthly Report — ${MONTH_NAMES[month]} ${year}*\n\nNo completed orders this month.`;
+        return `📊 *Monthly Report — ${monthName} ${year}*\n\nNo completed orders this month.`;
     }
 
     const totalIncome = orders.reduce((sum, o) => {
@@ -72,7 +80,7 @@ async function buildMonthlyReport() {
     const lowestLine = lowest ? `  📉 ${lowest[0]} — ${lowest[1]} sold` : '  N/A';
 
     return `
-📊 *Monthly Report — ${MONTH_NAMES[month]} ${year}*
+📊 *Monthly Report — ${monthName} ${year}*
 ━━━━━━━━━━━━━━━━━━━━
 💰 *Total Income:* ₹${totalIncome.toFixed(2)}
 🧾 *Total Orders:* ${totalOrders}
@@ -94,7 +102,11 @@ async function main() {
     console.log('✅ Monthly Telegram report sent.');
 }
 
-main().catch(err => {
-    console.error('❌ Failed:', err.message);
-    process.exit(1);
-});
+if (require.main === module) {
+    main().catch(err => {
+        console.error('❌ Failed:', err.message);
+        process.exit(1);
+    });
+}
+
+module.exports = { getPreviousMonthPeriod, buildMonthlyReport };
