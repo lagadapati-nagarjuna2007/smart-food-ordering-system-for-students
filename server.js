@@ -949,11 +949,62 @@ app.get('/ping', async (req, res) => {
     res.send('pong');
 });
 // ==========================================
-// START SERVER
+// START SERVER & GRACEFUL SHUTDOWN
 // ==========================================
+function createGracefulShutdownHandler(httpServer, options = {}) {
+    const exitFn = typeof options.exitFn === 'function' ? options.exitFn : process.exit;
+    const logger = options.logger || console;
+    const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 10000;
+    let shuttingDown = false;
+
+    return function shutdown(signal, exitCode = 0) {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        const finalExitCode = Number.isInteger(exitCode) ? exitCode : 0;
+        logger.log(`🛑 Received ${signal || 'shutdown'}. Closing HTTP server gracefully...`);
+
+        const forceTimer = setTimeout(() => {
+            logger.error('⏱️ Graceful shutdown timed out; forcing exit.');
+            exitFn(1);
+        }, timeoutMs);
+        if (forceTimer && typeof forceTimer.unref === 'function') {
+            forceTimer.unref();
+        }
+
+        if (!httpServer || typeof httpServer.close !== 'function') {
+            clearTimeout(forceTimer);
+            exitFn(finalExitCode);
+            return;
+        }
+
+        httpServer.close((err) => {
+            clearTimeout(forceTimer);
+            if (err) {
+                logger.error('❌ Error during server close:', err.message);
+                exitFn(1);
+                return;
+            }
+            logger.log('✅ HTTP server closed cleanly.');
+            exitFn(finalExitCode);
+        });
+    };
+}
+
 async function startServer() {
     await seedMenuItems();
-    app.listen(PORT, () => console.log(`🚀 Server running on http://localhost:${PORT}`));
+    const httpServer = app.listen(PORT, () => console.log(`🚀 Server running on http://localhost:${PORT}`));
+    const shutdown = createGracefulShutdownHandler(httpServer);
+    process.on('SIGTERM', () => shutdown('SIGTERM', 0));
+    process.on('SIGINT', () => shutdown('SIGINT', 0));
+    process.on('unhandledRejection', (err) => {
+        console.error('❌ Unhandled promise rejection:', err && err.message ? err.message : 'Unknown error');
+        shutdown('unhandledRejection', 1);
+    });
+    process.on('uncaughtException', (err) => {
+        console.error('❌ Uncaught exception:', err && err.message ? err.message : 'Unknown error');
+        shutdown('uncaughtException', 1);
+    });
+    return httpServer;
 }
 if (process.env.TELEGRAM_BOT_TOKEN) {
     app.post(`/bot${process.env.TELEGRAM_BOT_TOKEN}`, (req, res) => {
@@ -980,6 +1031,7 @@ module.exports = {
     app,
     startServer,
     setDependencies,
+    createGracefulShutdownHandler,
     isBcryptHash,
     timingSafeEqualString,
     escapeHtml,

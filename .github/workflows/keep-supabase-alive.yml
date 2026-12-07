@@ -10,43 +10,38 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Install dependencies
-        run: npm install @supabase/supabase-js
-
-      - name: Ping Supabase
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      - name: Ping Render /ping (with cold-start retries)
         run: |
           node -e "
-            const { createClient } = require('@supabase/supabase-js');
+            const url = 'https://smart-food-ordering-system-for-students-sm2n.onrender.com/ping';
+            const maxAttempts = 4;
+            const retryDelayMs = 15000;
 
-            const supabase = createClient(
-              process.env.SUPABASE_URL,
-              process.env.SUPABASE_KEY
-            );
-
-            async function ping() {
-              const { error } = await supabase
-                .from('orders')
-                .select('id')
-                .limit(1);
-
-              if (error) {
-                console.error('❌ Ping failed:', error.message);
-                process.exit(1);
+            async function pingWithRetry() {
+              for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+                try {
+                  const res = await fetch(url, { signal: AbortSignal.timeout(20000) });
+                  const body = await res.text();
+                  if (res.ok && body.trim() === 'pong') {
+                    console.log('✅ Render & Supabase are alive (attempt ' + attempt + ')');
+                    return;
+                  }
+                  console.warn('⚠️ Attempt ' + attempt + ' returned HTTP ' + res.status);
+                } catch (err) {
+                  console.warn('⚠️ Attempt ' + attempt + ' failed:', err.message);
+                }
+                if (attempt < maxAttempts) {
+                  await new Promise(r => setTimeout(r, retryDelayMs));
+                }
               }
-
-              console.log('✅ Supabase is alive!');
+              console.error('❌ Keep-alive failed after ' + maxAttempts + ' attempts.');
+              process.exit(1);
             }
 
-            ping();
+            pingWithRetry();
           "

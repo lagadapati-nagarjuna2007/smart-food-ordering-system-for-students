@@ -11,9 +11,11 @@ delete process.env.SUPABASE_KEY;
 const {
     app,
     setDependencies,
+    createGracefulShutdownHandler,
     signStudentToken,
     signAdminToken
 } = require('../server');
+const { safeSendMonthlyReport } = require('../telegramReport');
 
 function createReliabilityMockSupabase(initialDb, options = {}) {
     const db = initialDb;
@@ -445,7 +447,11 @@ describe('5. Admin Cursor Pagination', () => {
 });
 
 describe('6. Database Health & OTP Cleanup', () => {
-    it('returns 503 on /ping when database fails, 500 on forgot-password DB error, and cleans OTP on SMTP failure', async () => {
+    it('returns 200 pong when database is healthy, 503 on /ping when database fails, 500 on forgot-password DB error, and cleans OTP on SMTP failure', async () => {
+        const pingOk = await request('/ping');
+        assert.equal(pingOk.status, 200);
+        assert.equal(pingOk.body, 'pong');
+
         setDependencies({
             supabase: createReliabilityMockSupabase(db, { failTable: 'menu_items' })
         });
@@ -481,5 +487,80 @@ describe('6. Database Health & OTP Cleanup', () => {
         });
         assert.equal(verifyAfterSmtpFail.status, 400);
         assert.match(verifyAfterSmtpFail.body.message, /No OTP request found/);
+    });
+});
+
+describe('7. Graceful Shutdown & Telegram Safe Report', () => {
+    it('closes HTTP server gracefully on SIGTERM and SIGINT with exit code 0 and ignores repeated invocations', () => {
+        for (const sig of ['SIGTERM', 'SIGINT']) {
+            let closeCalls = 0;
+            let exitCode = null;
+            const mockServer = {
+                close(cb) {
+                    closeCalls++;
+                    cb(null);
+                }
+            };
+            const shutdown = createGracefulShutdownHandler(mockServer, {
+                exitFn: (code) => { exitCode = code; },
+                logger: { log: () => {}, error: () => {} },
+                timeoutMs: 100
+            });
+
+            shutdown(sig, 0);
+            shutdown(sig, 0);
+            assert.equal(closeCalls, 1);
+            assert.equal(exitCode, 0);
+        }
+    });
+
+    it('gracefully closes HTTP server and exits with code 1 on uncaughtException and unhandledRejection', () => {
+        for (const reason of ['uncaughtException', 'unhandledRejection']) {
+            let closeCalls = 0;
+            let exitCode = null;
+            const mockServer = {
+                close(cb) {
+                    closeCalls++;
+                    cb(null);
+                }
+            };
+            const shutdown = createGracefulShutdownHandler(mockServer, {
+                exitFn: (code) => { exitCode = code; },
+                logger: { log: () => {}, error: () => {} },
+                timeoutMs: 100
+            });
+
+            shutdown(reason, 1);
+            assert.equal(closeCalls, 1);
+            assert.equal(exitCode, 1);
+        }
+    });
+
+    it('forces exit with code 1 when graceful shutdown timeout expires', async () => {
+        let exitCode = null;
+        const hangingServer = {
+            close() {
+                // Intentionally never invokes callback to simulate hung connections
+            }
+        };
+        const shutdown = createGracefulShutdownHandler(hangingServer, {
+            exitFn: (code) => { exitCode = code; },
+            logger: { log: () => {}, error: () => {} },
+            timeoutMs: 25
+        });
+
+        shutdown('SIGTERM', 0);
+        await new Promise(resolve => setTimeout(resolve, 60));
+        assert.equal(exitCode, 1);
+    });
+
+    it('safeSendMonthlyReport catches and logs async failures without throwing', async () => {
+        const ok = await safeSendMonthlyReport(async () => {
+            throw new Error('Telegram API unreachable');
+        });
+        assert.equal(ok, false);
+
+        const okSuccess = await safeSendMonthlyReport(async () => {});
+        assert.equal(okSuccess, true);
     });
 });
