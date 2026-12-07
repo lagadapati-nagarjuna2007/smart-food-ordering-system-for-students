@@ -306,10 +306,68 @@ app.delete('/api/menu/:id', ...requireAdmin, async (req, res) => {
 // AI CHAT PROXY
 // ==========================================
 
+function buildCanteenBotSystemPrompt(menuItems) {
+    const menuList = (menuItems || []).map((item, idx) =>
+        `${idx + 1}. ${item.name} Rs${item.price} ${item.time}min ${item.veg ? 'Veg' : 'NonVeg'} ${item.category}${item.popular ? ' Popular' : ''}${item.in_stock === false ? ' [OUT OF STOCK]' : ''}`
+    ).join('\n');
+
+    return 'You are CanteenBot, a friendly AI assistant for CanteenGo - a student canteen ordering app.\n' +
+        'CANTEEN: Open Lunch 12-2PM weekdays. Avg wait 5 min.\n\n' +
+        'CURRENT MENU:\n' + menuList + '\n\n' +
+        'YOU HAVE ONE SPECIAL POWER — use it by returning a JSON action:\n\n' +
+        'ADD TO CART:\n' +
+        'If the user asks to add items to their cart (e.g. \'add 2 masala dosa\', \'I want vada pav\', \'add chai for me\'), respond with ONLY this JSON (no extra text):\n' +
+        '{"action":"add_to_cart","items":["Masala Dosa","Masala Chai"],"quantities":[2,1]}\n\n' +
+        'IMPORTANT RULES:\n' +
+        '- For add_to_cart, return ONLY the raw JSON, nothing else.\n' +
+        '- You CANNOT add, edit, or delete menu items. Only canteen admins can manage the menu.\n' +
+        '- You can ONLY add items to the cart. You CANNOT place, submit or confirm orders. If the user asks to place/submit/confirm an order, tell them to click the \'My Order\' button themselves.\n' +
+        '- For all other questions (menu info, recommendations, how to order, etc.), reply normally in friendly text with emojis.\n' +
+        '- Keep normal answers short and helpful.';
+}
+
+function validateClientChatMessages(messages) {
+    if (!Array.isArray(messages) || messages.length === 0) {
+        return { error: 'Valid messages array required.' };
+    }
+    if (messages.length > 20) {
+        return { error: 'Conversation history too long (max 20 messages).' };
+    }
+    const sanitized = [];
+    for (const msg of messages) {
+        if (!msg || typeof msg !== 'object') {
+            return { error: 'Each message must be an object.' };
+        }
+        const role = msg.role;
+        if (role !== 'user' && role !== 'assistant') {
+            return { error: 'Only user and assistant message roles are permitted.' };
+        }
+        if (typeof msg.content !== 'string' || !msg.content.trim() || msg.content.length > 2000) {
+            return { error: 'Message content must be a non-empty string up to 2000 characters.' };
+        }
+        sanitized.push({ role, content: msg.content.trim() });
+    }
+    return { messages: sanitized };
+}
+
 app.post('/api/ai/chat', aiLimiter, ...requireStudent, async (req, res) => {
-    const { messages } = req.body;
-    if (!Array.isArray(messages) || messages.length === 0)
-        return res.status(400).json({ error: { message: 'Valid messages array required' } });
+    const validated = validateClientChatMessages(req.body && req.body.messages);
+    if (validated.error) {
+        return res.status(400).json({ error: { message: validated.error } });
+    }
+
+    const { data: menuData, error: menuError } = await supabase
+        .from('menu_items')
+        .select('id, name, price, time, veg, category, popular, in_stock')
+        .order('id', { ascending: true });
+    if (menuError) {
+        return res.status(503).json({ error: { message: 'Menu service temporarily unavailable.' } });
+    }
+
+    const fullMessages = [
+        { role: 'system', content: buildCanteenBotSystemPrompt(menuData || []) },
+        ...validated.messages
+    ];
 
     try {
         const response = await fetchFn('https://api.groq.com/openai/v1/chat/completions', {
@@ -321,7 +379,7 @@ app.post('/api/ai/chat', aiLimiter, ...requireStudent, async (req, res) => {
             body: JSON.stringify({
                 model: 'llama-3.3-70b-versatile',
                 max_tokens: 500,
-                messages: messages
+                messages: fullMessages
             }),
             signal: AbortSignal.timeout(15000)
         });
@@ -572,7 +630,8 @@ app.post('/api/signup', authLimiter, async (req, res) => {
     if (password.length < 6)
         return res.status(400).json({ message: 'Password must be at least 6 characters.' });
 
-    const { data: existing } = await supabase.from('users').select('id').ilike('email', emailKey).maybeSingle();
+    const { data: existing, error: lookupError } = await supabase.from('users').select('id').ilike('email', emailKey).maybeSingle();
+    if (lookupError) return res.status(503).json({ message: 'Database temporarily unavailable. Please try again.' });
     if (existing) return res.status(400).json({ message: 'Email already registered!' });
 
     const hashedPassword = await bcrypt.hash(password, 10);
@@ -614,9 +673,12 @@ app.post('/api/login', authLimiter, async (req, res) => {
     }
 
     const { data: user, error } = await supabase.from('users').select('*').ilike('email', emailKey).maybeSingle();
+    if (error) {
+        return res.status(503).json({ message: 'Database temporarily unavailable. Please try again.' });
+    }
 
     let passwordValid = false;
-    if (!error && user && user.password && !SENTINEL_PASSWORDS.has(user.password)) {
+    if (user && user.password && !SENTINEL_PASSWORDS.has(user.password)) {
         if (isBcryptHash(user.password)) {
             passwordValid = await bcrypt.compare(password, user.password);
         } else {

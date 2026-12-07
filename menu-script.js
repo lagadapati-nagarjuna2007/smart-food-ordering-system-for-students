@@ -492,34 +492,6 @@ document.addEventListener('DOMContentLoaded', function() {
         return { added, notFound };
     }
 
-    // ---- SYSTEM PROMPT (dynamic — always reads live menuItems) ----
-    function getSystemPrompt() {
-        var menuList = menuItems.map(function(item, idx) {
-            return (idx + 1) + '.' +
-                item.name + ' Rs' + item.price +
-                ' ' + item.time + 'min' +
-                ' ' + (item.veg ? 'Veg' : 'NonVeg') +
-                ' ' + item.category +
-                (item.popular ? ' Popular' : '') +
-                (item.inStock ? '' : ' [OUT OF STOCK]');
-        }).join('\n');
-
-        return "You are CanteenBot, a friendly AI assistant for CanteenGo - a student canteen ordering app.\n" +
-            "CANTEEN: Open Lunch 12-2PM weekdays. Avg wait 5 min.\n" +
-            "Contact: lagadapati.sai@gmail.com | +91 9849165987.\n\n" +
-            "CURRENT MENU:\n" + menuList + "\n\n" +
-            "YOU HAVE ONE SPECIAL POWER — use it by returning a JSON action:\n\n" +
-            "ADD TO CART:\n" +
-            "If the user asks to add items to their cart (e.g. 'add 2 masala dosa', 'I want vada pav', 'add chai for me'), respond with ONLY this JSON (no extra text):\n" +
-            '{"action":"add_to_cart","items":["Masala Dosa","Masala Chai"],"quantities":[2,1]}\n\n' +
-            "IMPORTANT RULES:\n" +
-            "- For add_to_cart, return ONLY the raw JSON, nothing else.\n" +
-            "- You CANNOT add, edit, or delete menu items. Only canteen admins can manage the menu.\n" +
-            "- You can ONLY add items to the cart. You CANNOT place, submit or confirm orders. If the user asks to place/submit/confirm an order, tell them to click the 'My Order' button themselves.\n" +
-            "- For all other questions (menu info, recommendations, how to order, etc.), reply normally in friendly text with emojis.\n" +
-            "- Keep normal answers short and helpful.";
-    }
-
     var conversationHistory = [];
 
     if (aiToggleBtn && aiSidebar) {
@@ -572,12 +544,10 @@ document.addEventListener('DOMContentLoaded', function() {
             chatWindow.scrollTop = chatWindow.scrollHeight;
 
             try {
-                var messages = [{ role: 'system', content: getSystemPrompt() }].concat(conversationHistory);
-
                 var response = await authFetch(SERVER + '/api/ai/chat', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ messages: messages })
+                    body: JSON.stringify({ messages: conversationHistory })
                 });
 
                 var data = await response.json();
