@@ -249,7 +249,10 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 
     placeOrderBtn.addEventListener('click', async function() {
+        if (placeOrderBtn.disabled) return;
         if (Object.keys(cart).length === 0) { alert('Your cart is empty!'); return; }
+        placeOrderBtn.disabled = true;
+
         var currentTotal = cartTotalPrice.dataset.total || '0';
         var currentTotalDisplay = '\u20B9' + currentTotal;
         var studentRegNum = safeJsonParse(localStorage.getItem('studentRegNum'), 'Unknown ID') || 'Unknown ID';
@@ -257,20 +260,29 @@ document.addEventListener('DOMContentLoaded', function() {
             var item = menuItems.find(i => i.id === parseInt(id));
             return item ? { id: item.id, name: item.name, qty: cart[id] } : null;
         }).filter(Boolean);
+        var idempotencyHelper = window.CanteenIdempotency || null;
+        var idempotencyKey = idempotencyHelper
+            ? idempotencyHelper.getOrCreateCheckoutIdempotencyKey(localStorage, cart)
+            : ((window.crypto && typeof window.crypto.randomUUID === 'function')
+                ? window.crypto.randomUUID()
+                : ('ord-' + Date.now() + '-' + Math.random().toString(36).slice(2)));
         
         if (cartModalCtrl) cartModalCtrl.close();
         else cartModal.classList.remove('open');
         alert('Sending order... Please wait while the owner reviews it.');
-        placeOrderBtn.disabled = true;
         
         try {
             var response = await authFetch(SERVER + '/api/orders', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Idempotency-Key': idempotencyKey
+                },
                 body: JSON.stringify({ studentRegNum: studentRegNum, items: orderItems })
             });
             var data = await response.json();
             if (response.ok) {
+                if (idempotencyHelper) idempotencyHelper.clearCheckoutIdempotencyKey(localStorage);
                 var orderId = data.orderId;
                 var serverTotalDisplay = data.total || currentTotalDisplay;
                 finalPayBtn.dataset.orderId = orderId;

@@ -35,7 +35,7 @@ app.use(cors({
         }
     },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
     credentials: true
 }));
 const PORT = process.env.PORT || 3000;
@@ -164,6 +164,7 @@ let transporter = nodemailer.createTransport({
 
 // ── Google Auth ──
 let googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+let fetchFn = globalThis.fetch;
 
 function setDependencies(deps = {}) {
     if (deps.supabase) supabase = deps.supabase;
@@ -171,6 +172,7 @@ function setDependencies(deps = {}) {
     if (deps.googleClient) googleClient = deps.googleClient;
     if (deps.bot) bot = deps.bot;
     if (deps.sendMonthlyReport) sendMonthlyReport = deps.sendMonthlyReport;
+    if (deps.fetchFn) fetchFn = deps.fetchFn;
 }
 
 // ==========================================
@@ -258,6 +260,18 @@ app.post('/api/menu', ...requireAdmin, async (req, res) => {
 });
 
 app.patch('/api/menu/:id/toggle-stock', ...requireAdmin, async (req, res) => {
+    const hasExplicit = req.body && req.body.inStock !== undefined;
+    if (hasExplicit) {
+        if (typeof req.body.inStock !== 'boolean') {
+            return res.status(400).json({ message: 'inStock must be a boolean.' });
+        }
+        const { data, error } = await supabase.from('menu_items')
+            .update({ in_stock: req.body.inStock }).eq('id', req.params.id).select().maybeSingle();
+        if (error) return res.status(500).json({ message: 'Error updating stock' });
+        if (!data) return res.status(404).json({ message: 'Item not found' });
+        return res.json({ message: 'Stock updated successfully', inStock: data.in_stock });
+    }
+
     const { data: item, error: fetchError } = await supabase
         .from('menu_items').select('in_stock').eq('id', req.params.id).single();
     if (fetchError || !item) return res.status(404).json({ message: 'Item not found' });
@@ -298,7 +312,7 @@ app.post('/api/ai/chat', aiLimiter, ...requireStudent, async (req, res) => {
         return res.status(400).json({ error: { message: 'Valid messages array required' } });
 
     try {
-        const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        const response = await fetchFn('https://api.groq.com/openai/v1/chat/completions', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -308,13 +322,22 @@ app.post('/api/ai/chat', aiLimiter, ...requireStudent, async (req, res) => {
                 model: 'llama-3.3-70b-versatile',
                 max_tokens: 500,
                 messages: messages
-            })
+            }),
+            signal: AbortSignal.timeout(15000)
         });
-        const data = await response.json();
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            return res.status(response.status).json({
+                error: { message: (data && data.error && data.error.message) || 'AI service error' }
+            });
+        }
         res.json(data);
     } catch (err) {
+        if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+            return res.status(504).json({ error: { message: 'AI service timed out. Please try again.' } });
+        }
         console.error('Groq proxy error:', err.message);
-        res.status(500).json({ error: 'AI service error' });
+        res.status(502).json({ error: { message: 'AI service error' } });
     }
 });
 
@@ -340,9 +363,51 @@ app.post('/api/admin/login', authLimiter, (req, res) => {
 // ADMIN ORDERS
 // ==========================================
 
+function parseCursorPaginationParams(query) {
+    const rawLimit = query.limit !== undefined ? Number(query.limit) : 200;
+    if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > 500) {
+        return { error: 'limit must be an integer between 1 and 500.' };
+    }
+
+    const hasCreatedAt = query.cursorCreatedAt !== undefined && String(query.cursorCreatedAt).trim() !== '';
+    const hasId = query.cursorId !== undefined && String(query.cursorId).trim() !== '';
+    if (hasCreatedAt !== hasId) {
+        return { error: 'Both cursorCreatedAt and cursorId are required together.' };
+    }
+
+    if (!hasCreatedAt) {
+        return { limit: rawLimit, cursorCreatedAt: null, cursorId: null };
+    }
+
+    const cursorCreatedAt = String(query.cursorCreatedAt).trim();
+    const cursorId = String(query.cursorId).trim();
+    if (Number.isNaN(Date.parse(cursorCreatedAt))) {
+        return { error: 'cursorCreatedAt must be a valid ISO timestamp.' };
+    }
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(cursorId)) {
+        return { error: 'cursorId contains invalid characters.' };
+    }
+
+    return { limit: rawLimit, cursorCreatedAt, cursorId };
+}
+
+function applyCursorPagination(qb, { limit, cursorCreatedAt, cursorId }) {
+    let query = qb.order('created_at', { ascending: false }).order('id', { ascending: false });
+    if (cursorCreatedAt && cursorId) {
+        query = query.or(
+            `created_at.lt.${cursorCreatedAt},and(created_at.eq.${cursorCreatedAt},id.lt.${cursorId})`
+        );
+    }
+    return query.limit(limit);
+}
+
 app.get('/api/admin/orders', ...requireAdmin, async (req, res) => {
-    const { data, error } = await supabase
-        .from('orders').select('*').order('created_at', { ascending: false });
+    const pagination = parseCursorPaginationParams(req.query || {});
+    if (pagination.error) return res.status(400).json({ message: pagination.error });
+    const { data, error } = await applyCursorPagination(
+        supabase.from('orders').select('*'),
+        pagination
+    );
     if (error) return res.status(500).json({ message: 'Error fetching orders' });
     res.json(data);
 });
@@ -414,7 +479,8 @@ app.post('/api/forgot-password', otpLimiter, async (req, res) => {
     if (!emailKey || !emailKey.endsWith('@gmail.com'))
         return res.status(400).json({ message: 'A valid Gmail address is required.' });
 
-    const { data: user } = await supabase.from('users').select('id, email').ilike('email', emailKey).maybeSingle();
+    const { data: user, error: dbError } = await supabase.from('users').select('id, email').ilike('email', emailKey).maybeSingle();
+    if (dbError) return res.status(500).json({ message: 'Database error while looking up account.' });
     if (!user) return res.status(404).json({ message: 'No account found with this email.' });
 
     const otp = crypto.randomInt(100000, 1000000).toString();
@@ -441,6 +507,7 @@ app.post('/api/forgot-password', otpLimiter, async (req, res) => {
         });
         res.status(200).json({ message: 'OTP sent successfully!' });
     } catch (err) {
+        delete otpStore[emailKey];
         console.error('Email send error:', err.message);
         res.status(500).json({ message: 'Failed to send OTP email.' });
     }
@@ -613,6 +680,28 @@ app.post('/api/verify-id', ...requireStudent, async (req, res) => {
 // ORDER ROUTES
 // ==========================================
 
+// NOTE: In-memory idempotency cache prevents duplicate orders within a single server process.
+// It does not deduplicate across server restarts or multiple horizontal instances.
+const ORDER_IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
+const MAX_IDEMPOTENCY_ENTRIES = 1000;
+const orderIdempotencyCache = new Map();
+
+function pruneIdempotencyCache(now = Date.now()) {
+    for (const [k, entry] of orderIdempotencyCache.entries()) {
+        if (now > entry.expiresAt) orderIdempotencyCache.delete(k);
+    }
+    while (orderIdempotencyCache.size >= MAX_IDEMPOTENCY_ENTRIES) {
+        const oldestKey = orderIdempotencyCache.keys().next().value;
+        if (!oldestKey) break;
+        orderIdempotencyCache.delete(oldestKey);
+    }
+}
+
+const ALLOWED_STATUS_TRANSITIONS = {
+    Pending: ['Approved', 'Rejected'],
+    Approved: ['Rejected']
+};
+
 app.post('/api/orders', ...requireStudent, async (req, res) => {
     const studentEmail = req.user.email;
     const { studentRegNum, items } = req.body;
@@ -621,57 +710,120 @@ app.post('/api/orders', ...requireStudent, async (req, res) => {
         return res.status(400).json({ message: 'Order must contain at least one item.' });
     }
 
-    // Fetch authoritative menu items from database (never trust client prices)
-    const { data: menuData, error: menuError } = await supabase.from('menu_items').select('id, name, price, in_stock');
-    if (menuError || !menuData) {
-        return res.status(500).json({ message: 'Failed to validate menu items.' });
+    const rawIdemKey = String(req.headers['idempotency-key'] || '').trim();
+    const hasIdemKey = rawIdemKey.length > 0;
+    const cacheKey = hasIdemKey ? `${studentEmail}::${rawIdemKey}` : null;
+    const payloadHash = hasIdemKey
+        ? crypto.createHash('sha256').update(JSON.stringify({ studentRegNum: studentRegNum || null, items })).digest('hex')
+        : null;
+
+    if (cacheKey) {
+        pruneIdempotencyCache();
+        const existingEntry = orderIdempotencyCache.get(cacheKey);
+        if (existingEntry) {
+            if (existingEntry.payloadHash !== payloadHash) {
+                return res.status(409).json({ message: 'Idempotency-Key cannot be reused with a different order payload.' });
+            }
+            if (existingEntry.promise) {
+                const resolved = await existingEntry.promise;
+                return res.status(resolved.status).json(resolved.body);
+            }
+            return res.status(existingEntry.result.status).json(existingEntry.result.body);
+        }
     }
 
-    const verifiedItems = [];
-    let computedTotal = 0;
+    const createOrderWork = (async () => {
+        // Fetch authoritative menu items from database (never trust client prices)
+        const { data: menuData, error: menuError } = await supabase.from('menu_items').select('id, name, price, in_stock');
+        if (menuError || !menuData) {
+            return { status: 500, body: { message: 'Failed to validate menu items.' }, cacheable: false };
+        }
 
-    for (const reqItem of items) {
-        const qty = Number(reqItem.qty);
-        if (!Number.isInteger(qty) || qty <= 0 || qty > 50) {
-            return res.status(400).json({ message: 'Invalid item quantity.' });
-        }
-        const dbItem = reqItem.id !== undefined
-            ? menuData.find(m => m.id === Number(reqItem.id))
-            : menuData.find(m => m.name === reqItem.name);
+        const verifiedItems = [];
+        let computedTotal = 0;
 
-        if (!dbItem) {
-            return res.status(400).json({ message: 'One or more menu items do not exist.' });
+        for (const reqItem of items) {
+            const qty = Number(reqItem.qty);
+            if (!Number.isInteger(qty) || qty <= 0 || qty > 50) {
+                return { status: 400, body: { message: 'Invalid item quantity.' }, cacheable: false };
+            }
+            const dbItem = reqItem.id !== undefined
+                ? menuData.find(m => m.id === Number(reqItem.id))
+                : menuData.find(m => m.name === reqItem.name);
+
+            if (!dbItem) {
+                return { status: 400, body: { message: 'One or more menu items do not exist.' }, cacheable: false };
+            }
+            if (dbItem.in_stock === false) {
+                return { status: 400, body: { message: `${dbItem.name} is currently out of stock.` }, cacheable: false };
+            }
+            verifiedItems.push({ id: dbItem.id, name: dbItem.name, price: dbItem.price, qty });
+            computedTotal += dbItem.price * qty;
         }
-        if (dbItem.in_stock === false) {
-            return res.status(400).json({ message: `${dbItem.name} is currently out of stock.` });
-        }
-        verifiedItems.push({ id: dbItem.id, name: dbItem.name, price: dbItem.price, qty });
-        computedTotal += dbItem.price * qty;
+
+        const { data: existingUser } = await supabase
+            .from('users').select('id, student_reg_num').ilike('email', studentEmail).maybeSingle();
+
+        const regNum = String(studentRegNum || existingUser?.student_reg_num || 'Not Verified').trim();
+        const totalDisplay = '\u20B9' + computedTotal;
+
+        const { data: order, error } = await supabase
+            .from('orders')
+            .insert([{ student_email: studentEmail, student_reg_num: regNum, items: verifiedItems, total: totalDisplay, status: 'Pending' }])
+            .select().single();
+
+        if (error) return { status: 500, body: { message: 'Server error: ' + error.message }, cacheable: false };
+        return { status: 200, body: { message: 'Order placed!', orderId: order.id, total: totalDisplay }, cacheable: true };
+    })();
+
+    if (cacheKey) {
+        orderIdempotencyCache.set(cacheKey, {
+            payloadHash,
+            expiresAt: Date.now() + ORDER_IDEMPOTENCY_TTL_MS,
+            promise: createOrderWork,
+            result: null
+        });
     }
 
-    const { data: existingUser } = await supabase
-        .from('users').select('id, student_reg_num').ilike('email', studentEmail).maybeSingle();
+    const result = await createOrderWork;
+    if (cacheKey) {
+        if (result.cacheable) {
+            orderIdempotencyCache.set(cacheKey, {
+                payloadHash,
+                expiresAt: Date.now() + ORDER_IDEMPOTENCY_TTL_MS,
+                promise: null,
+                result: { status: result.status, body: result.body }
+            });
+        } else {
+            orderIdempotencyCache.delete(cacheKey);
+        }
+    }
 
-    const regNum = String(studentRegNum || existingUser?.student_reg_num || 'Not Verified').trim();
-    const totalDisplay = '\u20B9' + computedTotal;
-
-    const { data: order, error } = await supabase
-        .from('orders')
-        .insert([{ student_email: studentEmail, student_reg_num: regNum, items: verifiedItems, total: totalDisplay, status: 'Pending' }])
-        .select().single();
-
-    if (error) return res.status(500).json({ message: 'Server error: ' + error.message });
-    res.status(200).json({ message: 'Order placed!', orderId: order.id, total: totalDisplay });
+    res.status(result.status).json(result.body);
 });
 
 app.patch('/api/orders/:id/status', ...requireAdmin, async (req, res) => {
     const { status } = req.body;
-    const allowed = ['Approved', 'Rejected', 'Pending', 'Paid', 'Collected'];
-    if (!status || !allowed.includes(status))
-        return res.status(400).json({ message: 'Invalid status value.' });
+    if (!status || !['Approved', 'Rejected'].includes(status))
+        return res.status(400).json({ message: 'Invalid status value. Admin status updates only allow Approved or Rejected.' });
+
+    const { data: existing, error: fetchError } = await supabase
+        .from('orders').select('id, status').eq('id', req.params.id).maybeSingle();
+    if (fetchError) return res.status(500).json({ message: 'Error looking up order.' });
+    if (!existing) return res.status(404).json({ message: 'Order not found.' });
+
+    const allowedNext = ALLOWED_STATUS_TRANSITIONS[existing.status] || [];
+    if (!allowedNext.includes(status)) {
+        return res.status(409).json({
+            message: `Invalid status transition from "${existing.status}" to "${status}".`
+        });
+    }
+
+    // Conditional update prevents concurrent admins from overwriting each other's changes
     const { data, error } = await supabase
-        .from('orders').update({ status }).eq('id', req.params.id).select().single();
-    if (error || !data) return res.status(404).json({ message: 'Order not found.' });
+        .from('orders').update({ status }).eq('id', req.params.id).eq('status', existing.status).select().maybeSingle();
+    if (error) return res.status(500).json({ message: 'Error updating order status.' });
+    if (!data) return res.status(409).json({ message: 'Order status was updated concurrently. Please refresh.' });
     res.json({ message: 'Order status updated to ' + status, order: data });
 });
 
@@ -766,22 +918,35 @@ app.post('/api/orders/:id/payment-done', ...requireStudent, async (req, res) => 
 });
 
 app.patch('/api/orders/:id/collected', ...requireAdmin, async (req, res) => {
+    const { data: existing, error: fetchError } = await supabase
+        .from('orders').select('id, status').eq('id', req.params.id).maybeSingle();
+    if (fetchError) return res.status(500).json({ message: 'Error looking up order' });
+    if (!existing) return res.status(404).json({ message: 'Order not found' });
+    if (existing.status !== 'Paid') {
+        return res.status(409).json({ message: `Only Paid orders can be marked as Collected (current status: ${existing.status}).` });
+    }
+
     const { data, error } = await supabase
-        .from('orders').update({ status: 'Collected' }).eq('id', req.params.id).select().single();
-    if (error || !data) return res.status(404).json({ message: 'Order not found' });
+        .from('orders').update({ status: 'Collected' }).eq('id', req.params.id).eq('status', 'Paid').select().maybeSingle();
+    if (error) return res.status(500).json({ message: 'Error marking order as collected' });
+    if (!data) return res.status(409).json({ message: 'Order was updated concurrently. Please refresh.' });
     res.json({ message: 'Order marked as collected', order: data });
 });
 
 app.get('/api/admin/tokens', ...requireAdmin, async (req, res) => {
-    const { data, error } = await supabase
-        .from('orders').select('*').in('status', ['Paid', 'Collected'])
-        .order('created_at', { ascending: false });
+    const pagination = parseCursorPaginationParams(req.query || {});
+    if (pagination.error) return res.status(400).json({ message: pagination.error });
+    const { data, error } = await applyCursorPagination(
+        supabase.from('orders').select('*').in('status', ['Paid', 'Collected']),
+        pagination
+    );
     if (error) return res.status(500).json({ message: 'Error fetching tokens' });
     res.json(data);
 });
 app.get('/ping', async (req, res) => {
-  await supabase.from('menu_items').select('id').limit(1);
-  res.send('pong');
+    const { error } = await supabase.from('menu_items').select('id').limit(1);
+    if (error) return res.status(503).json({ status: 'error', message: 'Database unavailable' });
+    res.send('pong');
 });
 // ==========================================
 // START SERVER

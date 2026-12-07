@@ -231,8 +231,8 @@ async function loadDashboard() {
         allMenuItems = menuData;
         document.getElementById('stat-menu-count').textContent = menuData.length;
 
-        // Load orders
-        var ordersRes = await adminFetch(SERVER + '/api/admin/orders');
+        // Load orders (cursor-paginated)
+        var ordersRes = await adminFetch(SERVER + '/api/admin/orders?limit=200');
         var ordersData = await ordersRes.json();
         if (!ordersRes.ok || !Array.isArray(ordersData)) throw new Error('Failed to fetch orders');
         allOrders = ordersData;
@@ -327,8 +327,14 @@ document.getElementById('menu-table-body').addEventListener('click', function(e)
 // Toggle stock directly from table
 async function toggleStock(itemId, checkbox) {
     try {
-        var res = await adminFetch(SERVER + '/api/menu/' + itemId + '/toggle-stock', { method: 'PATCH' });
+        var res = await adminFetch(SERVER + '/api/menu/' + itemId + '/toggle-stock', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ inStock: Boolean(checkbox.checked) })
+        });
         var data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Failed to update stock');
+        checkbox.checked = Boolean(data.inStock);
         showToast(data.inStock ? '✅ Item marked In Stock' : '🔴 Item marked Out of Stock', 'success');
     } catch (err) {
         checkbox.checked = !checkbox.checked; // revert on failure
@@ -498,23 +504,63 @@ document.getElementById('confirm-delete-btn').addEventListener('click', async fu
 // ============================================================
 // 6. ORDERS
 // ============================================================
-async function loadOrders() {
-    document.getElementById('orders-table-body').innerHTML =
-        '<tr class="loading-row"><td colspan="7"><i class="fas fa-spinner fa-spin"></i> Loading...</td></tr>';
+var ADMIN_PAGE_LIMIT = 200;
+
+function buildCursorQuery(limit, existingRows) {
+    var qs = '?limit=' + limit;
+    if (existingRows && existingRows.length > 0) {
+        var last = existingRows[existingRows.length - 1];
+        if (last && last.created_at && last.id) {
+            qs += '&cursorCreatedAt=' + encodeURIComponent(last.created_at) + '&cursorId=' + encodeURIComponent(last.id);
+        }
+    }
+    return qs;
+}
+
+function appendUniqueById(existing, incoming) {
+    var seen = {};
+    existing.forEach(function(item) { seen[item.id] = true; });
+    return existing.concat(incoming.filter(function(item) { return !seen[item.id]; }));
+}
+
+async function loadOrders(append) {
+    if (!append) {
+        document.getElementById('orders-table-body').innerHTML =
+            '<tr class="loading-row"><td colspan="7"><i class="fas fa-spinner fa-spin"></i> Loading...</td></tr>';
+    }
     try {
-        var res = await adminFetch(SERVER + '/api/admin/orders');
+        var qs = append ? buildCursorQuery(ADMIN_PAGE_LIMIT, allOrders) : ('?limit=' + ADMIN_PAGE_LIMIT);
+        var res = await adminFetch(SERVER + '/api/admin/orders' + qs);
         var data = await res.json();
         if (!res.ok || !Array.isArray(data)) throw new Error('Failed to load orders');
-        allOrders = data;
+        allOrders = append ? appendUniqueById(allOrders, data) : data;
         applyOrderFilter();
+        renderLoadMoreRow('orders-table-body', 7, data.length === ADMIN_PAGE_LIMIT, function() { loadOrders(true); });
     } catch (err) {
         document.getElementById('orders-table-body').innerHTML =
             '<tr class="empty-row"><td colspan="7">❌ Failed to load orders.</td></tr>';
     }
 }
 
+function renderLoadMoreRow(tbodyId, colSpan, hasMore, onLoadMore) {
+    if (!hasMore) return;
+    var tbody = document.getElementById(tbodyId);
+    var tr = document.createElement('tr');
+    var td = document.createElement('td');
+    td.colSpan = colSpan;
+    td.style.textAlign = 'center';
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn-secondary';
+    btn.textContent = 'Load More';
+    btn.addEventListener('click', onLoadMore);
+    td.appendChild(btn);
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+}
+
 document.getElementById('order-filter').addEventListener('change', applyOrderFilter);
-document.getElementById('refresh-orders-btn').addEventListener('click', loadOrders);
+document.getElementById('refresh-orders-btn').addEventListener('click', function() { loadOrders(false); });
 
 function applyOrderFilter() {
     var filter = document.getElementById('order-filter').value;
@@ -656,24 +702,28 @@ async function updateOrderStatus(orderId, newStatus, event) {
 // ============================================================
 var allTokens = [];
 
-async function loadTokens() {
+async function loadTokens(append) {
     var searchBox = document.getElementById('token-search');
-    if (searchBox) searchBox.value = '';
-    document.getElementById('tokens-table-body').innerHTML =
-        '<tr class="loading-row"><td colspan="7"><i class="fas fa-spinner fa-spin"></i> Loading...</td></tr>';
+    if (!append && searchBox) searchBox.value = '';
+    if (!append) {
+        document.getElementById('tokens-table-body').innerHTML =
+            '<tr class="loading-row"><td colspan="7"><i class="fas fa-spinner fa-spin"></i> Loading...</td></tr>';
+    }
     try {
-        var res = await adminFetch(SERVER + '/api/admin/tokens');
+        var qs = append ? buildCursorQuery(ADMIN_PAGE_LIMIT, allTokens) : ('?limit=' + ADMIN_PAGE_LIMIT);
+        var res = await adminFetch(SERVER + '/api/admin/tokens' + qs);
         var data = await res.json();
         if (!res.ok || !Array.isArray(data)) throw new Error('Failed to load tokens');
-        allTokens = data;
+        allTokens = append ? appendUniqueById(allTokens, data) : data;
         renderTokensTable(allTokens);
+        renderLoadMoreRow('tokens-table-body', 7, data.length === ADMIN_PAGE_LIMIT, function() { loadTokens(true); });
     } catch (err) {
         document.getElementById('tokens-table-body').innerHTML =
             '<tr class="empty-row"><td colspan="7">❌ Failed to load tokens.</td></tr>';
     }
 }
 
-document.getElementById('refresh-tokens-btn').addEventListener('click', loadTokens);
+document.getElementById('refresh-tokens-btn').addEventListener('click', function() { loadTokens(false); });
 
 function filterTokens(query) {
     var q = query.toLowerCase().trim();

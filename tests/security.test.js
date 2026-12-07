@@ -38,7 +38,8 @@ function createMockSupabase(initialDb) {
                 payload: null,
                 countMode: null,
                 headOnly: false,
-                singleMode: null
+                singleMode: null,
+                rangeBounds: null
             };
 
             const builder = {
@@ -78,6 +79,10 @@ function createMockSupabase(initialDb) {
                     return builder;
                 },
                 limit() {
+                    return builder;
+                },
+                range(from, to) {
+                    state.rangeBounds = [from, to];
                     return builder;
                 },
                 single() {
@@ -127,7 +132,11 @@ function createMockSupabase(initialDb) {
                         }
 
                         // select
-                        const matched = rows.filter(match).map(clone);
+                        let matched = rows.filter(match).map(clone);
+                        if (state.rangeBounds) {
+                            const [from, to] = state.rangeBounds;
+                            matched = matched.slice(from, to + 1);
+                        }
                         if (state.headOnly) {
                             return resolve({ data: null, count: matched.length, error: null });
                         }
